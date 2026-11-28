@@ -150,7 +150,7 @@ jobs:
           if ($version -notmatch '^\d+\.\d+\.\d+') { $version = "0.0.0" }
           $dist = "${{ env.PKG_DIST }}".Replace('/', '\')
           $name = "${{ env.PKG_NAME }}"
-          $iss = "dist\installer.iss"
+          $iss = "installer.iss"
           $arch = if ("${{ matrix.target }}" -eq "aarch64-pc-windows-msvc") { "arm64" } else { "x64compatible" }
           $archMode = if ("${{ matrix.target }}" -eq "aarch64-pc-windows-msvc") { "ArchitecturesAllowed=arm64`r`nArchitecturesInstallIn64BitMode=arm64" } else { "ArchitecturesAllowed=x64compatible`r`nArchitecturesInstallIn64BitMode=x64compatible" }
           @"
