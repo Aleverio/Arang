@@ -27,3 +27,5 @@ arang-core = { path = "../arang-core" }
 arang-lua = { path = "../arang-lua" }
 arang-tui = { path = "../arang-tui" }
 anyhow.workspace = true
+self_update = { version = "0.42", default-features = false, features = ["archive-tar", "compression-flate2", "archive-zip", "rustls"] }
+semver = "1"

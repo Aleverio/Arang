@@ -11,6 +11,8 @@ mod embedded {
     include!(concat!(env!("OUT_DIR"), "/runtime_files.rs"));
 }
 
+mod update;
+
 const HELP: &str = r#"ar — a terminal editor with a Lua heart
 
 USAGE:
@@ -31,6 +33,8 @@ OPTIONS:
         --headless         Load everything without starting the TUI
         --init             Create a starter user config and exit
         --dump-runtime [DIR]  Write the embedded runtime to DIR and exit
+        --update           Check and install the latest release from GitHub
+        --check-update     Check for updates without installing
     -h, --help             Print this help
     -v, --version          Print the version
 
@@ -53,6 +57,8 @@ struct Args {
     headless: bool,
     init: bool,
     dump_runtime: Option<PathBuf>,
+    update: bool,
+    check_update: bool,
     help: bool,
     version: bool,
 }
@@ -78,6 +84,13 @@ fn run(args: impl Iterator<Item = String>) -> Result<i32> {
     if args.version {
         println!("arang {}", env!("CARGO_PKG_VERSION"));
         return Ok(0);
+    }
+
+    if args.check_update {
+        return update::check_command();
+    }
+    if args.update {
+        return update::update_command();
     }
 
     let cache = cache_home()
@@ -240,6 +253,10 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args> {
             parsed.headless = true;
         } else if arg == "--init" {
             parsed.init = true;
+        } else if arg == "--update" || arg == "update" {
+            parsed.update = true;
+        } else if arg == "--check-update" {
+            parsed.check_update = true;
         } else if let Some(value) = arg.strip_prefix('+') {
             let line = value
                 .parse::<usize>()

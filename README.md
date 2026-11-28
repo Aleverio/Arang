@@ -40,6 +40,8 @@ Opsi penting:
 - `--headless`: load tanpa TUI.
 - `--init`: buat starter config user.
 - `--dump-runtime [DIR]`: tulis runtime embedded ke disk.
+- `--update`: cek dan install update terbaru dari GitHub Releases.
+- `--check-update`: cek update tanpa install.
 
 ## Default runtime
 
@@ -79,6 +81,19 @@ Plugin auto-load: `$XDG_CONFIG_HOME/arang/plugins/*.lua`.
 - `arang-tui`: input crossterm, render ratatui, event loop.
 - `arang`: CLI + embed runtime + binary `ar/arg/arang`.
 - `runtime/`: perilaku default Lua.
+
+## Update
+
+Arang bisa update sendiri dari GitHub Releases:
+
+```bash
+ar --check-update   # cek apakah ada versi baru
+ar --update         # download dan install versi terbaru
+# atau
+ar update
+```
+
+Updater memilih aset yang cocok dengan platform/arsitektur (`x86_64/aarch64`, Linux gnu/musl, macOS Intel/Apple Silicon, Windows MSVC). Untuk rilis otomatis, buat tag `v*` dan push; workflow `.github/workflows/build-release.yml` akan membangun aset.
 
 ## Lisensi
 
