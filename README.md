@@ -1,14 +1,14 @@
 # Arang
 
-Arang adalah terminal text editor berbasis Rust + ratatui dengan kernel yang sengaja kecil. Perilaku editor (mode, keymap, command, UI, syntax highlight, picker) dibuat di Lua melalui API yang bisa diganti atau diperluas.
+Arang is a terminal text editor built with Rust + ratatui and an intentionally small kernel. Editor behavior (modes, keymaps, commands, UI, syntax highlighting, picker) lives in Lua through an API that can be replaced or extended.
 
-Binary: `ar` (alias: `arg`, `arang`).
+Binaries: `ar` (aliases: `arg`, `arang`).
 
-## Filosofi
+## Philosophy
 
-- **Kernel minimal**: core menyediakan buffer, cursor, undo/redo, key sequence, prompt, selection, option, dan event.
-- **Lua-first**: mode normal/insert/visual, command `:`, pencarian, statusline, picker, syntax highlight ada di `runtime/`.
-- **Bisa diganti**: user bisa override runtime, bind key sendiri, register command, pasang hook UI, atau menulis plugin.
+- **Minimal kernel**: the core provides buffers, cursor, undo/redo, key sequences, prompts, selection, options, and events.
+- **Lua-first**: normal/insert/visual mode, `:` commands, search, statusline, picker, and syntax highlighting are implemented in `runtime/`.
+- **Replaceable**: users can override the runtime, bind their own keys, register commands, install UI hooks, or write plugins.
 
 ## Build
 
@@ -18,7 +18,7 @@ cargo build --workspace
 cargo test --workspace
 ```
 
-## Jalankan
+## Run
 
 ```bash
 ./target/debug/ar
@@ -28,38 +28,38 @@ cargo test --workspace
 ./target/debug/ar --headless --no-config -c 'arang.editor.message("hi", "info")'
 ```
 
-Opsi penting:
+Important options:
 
-- `-c, --cmd <LUA>`: jalankan snippet Lua setelah config.
-- `--runtime <DIR>`: pakai runtime directory sendiri.
-- `--config <FILE>`: pakai init file tertentu.
-- `--no-config`: jangan load config user.
-- `--project-config`: izinkan load `./.arang/init.lua`.
-- `--no-plugins`: jangan auto-load `<config>/plugins/*.lua`.
-- `--check`: load runtime/config, laporkan error, exit.
-- `--headless`: load tanpa TUI.
-- `--init`: buat starter config user.
-- `--dump-runtime [DIR]`: tulis runtime embedded ke disk.
-- `--update`: cek dan install update terbaru dari GitHub Releases.
-- `--check-update`: cek update tanpa install.
+- `-c, --cmd <LUA>`: run a Lua snippet after config, before opening files.
+- `--runtime <DIR>`: use a custom runtime directory instead of the embedded one.
+- `--config <FILE>`: use a specific init file.
+- `--no-config`: do not load user config.
+- `--project-config`: allow loading `./.arang/init.lua`.
+- `--no-plugins`: do not auto-load `<config>/plugins/*.lua`.
+- `--check`: load runtime/config, report errors, then exit.
+- `--headless`: load everything without starting the TUI.
+- `--init`: create a starter user config.
+- `--dump-runtime [DIR]`: write the embedded runtime to disk.
+- `--update`: check and install the latest release from GitHub Releases.
+- `--check-update`: check for updates without installing.
 
 ## Default runtime
 
-Runtime default ada di `runtime/` dan di-embed ke binary saat build. Saat jalan, runtime diekstrak ke cache (`$XDG_CACHE_HOME/arang/runtime/<hash>`).
+The default runtime lives in `runtime/` and is embedded into the binary at build time. At startup, it is extracted to a content-hashed cache directory (`$XDG_CACHE_HOME/arang/runtime/<hash>`).
 
-Struktur runtime:
+Runtime structure:
 
-- `runtime/init.lua`: entry runtime.
-- `runtime/arang/mode.lua`: modal editing, operator, visual, command.
+- `runtime/init.lua`: runtime entry point.
+- `runtime/arang/mode.lua`: modal editing, operators, visual mode, commands.
 - `runtime/arang/ui.lua`: statusline/cmdline.
-- `runtime/arang/syntax.lua`: tokenizer per-line sederhana + rule API.
+- `runtime/arang/syntax.lua`: simple per-line tokenizer + rule API.
 - `runtime/arang/picker.lua`: file picker overlay.
 - `runtime/arang/welcome.lua`: welcome screen.
-- `runtime/arang/util.lua`: helper.
+- `runtime/arang/util.lua`: helpers.
 
-## Config user
+## User config
 
-Default config: `$XDG_CONFIG_HOME/arang/init.lua` (atau `~/.config/arang/init.lua`).
+Default config: `$XDG_CONFIG_HOME/arang/init.lua` (or `~/.config/arang/init.lua`).
 
 ```lua
 -- ~/.config/arang/init.lua
@@ -72,29 +72,29 @@ end)
 arang.key.bind("normal", "Space h", "hello")
 ```
 
-Plugin auto-load: `$XDG_CONFIG_HOME/arang/plugins/*.lua`.
-
-## Arsitektur
-
-- `arang-core`: kernel editor (buffer ropey, cursor, scroll, undo/redo, keymap, prompt, selection, option).
-- `arang-lua`: host mlua, API `arang.*`, hook/UI render data, load runtime/config/plugin.
-- `arang-tui`: input crossterm, render ratatui, event loop.
-- `arang`: CLI + embed runtime + binary `ar/arg/arang`.
-- `runtime/`: perilaku default Lua.
+Plugins are auto-loaded from `$XDG_CONFIG_HOME/arang/plugins/*.lua`.
 
 ## Update
 
-Arang bisa update sendiri dari GitHub Releases:
+Arang can update itself from GitHub Releases:
 
 ```bash
-ar --check-update   # cek apakah ada versi baru
-ar --update         # download dan install versi terbaru
-# atau
+ar --check-update   # check whether a new version is available
+ar --update         # download and install the latest version
+# or
 ar update
 ```
 
-Updater memilih aset yang cocok dengan platform/arsitektur (`x86_64/aarch64`, Linux gnu/musl, macOS Intel/Apple Silicon, Windows MSVC). Untuk rilis otomatis, buat tag `v*` dan push; workflow `.github/workflows/build-release.yml` akan membangun aset.
+The updater selects the asset matching the current platform/architecture (`x86_64/aarch64`, Linux gnu/musl, macOS Intel/Apple Silicon, Windows MSVC). For automatic releases, create and push a `v*` tag; `.github/workflows/build-release.yml` builds and publishes release assets.
 
-## Lisensi
+## Architecture
 
-Apache-2.0. Lihat [LICENSE](LICENSE).
+- `arang-core`: editor kernel (ropey buffers, cursor, scroll, undo/redo, keymaps, prompts, selection, options).
+- `arang-lua`: mlua host, `arang.*` API, hooks/UI render data, runtime/config/plugin loading.
+- `arang-tui`: crossterm input, ratatui rendering, event loop.
+- `arang`: CLI + embedded runtime + `ar/arg/arang` binaries.
+- `runtime/`: default Lua behavior.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

@@ -1,67 +1,67 @@
-# Arsitektur Arang
+# Arang Architecture
 
-## Tujuan
+## Goal
 
-Arang memisahkan **kernel editor** dari **perilaku editor**. Kernel tidak punya mode, command palette, syntax parser kompleks, atau kebijakan UI. Lua runtime memakai API kernel untuk membangun pengalaman editor.
+Arang separates the **editor kernel** from **editor behavior**. The kernel has no modes, command palette, complex syntax parser, or UI policy. The Lua runtime uses the kernel API to build the editing experience.
 
-## Crate
+## Crates
 
 ```text
-arang-core   -> state/primitif editor, tanpa terminal/lua
-arang-lua    -> host mlua, API arang.*, hook, render snapshot
-arang-tui    -> input + rendering ratatui/crossterm
-arang        -> CLI, embed runtime, wiring
-runtime/     -> perilaku default Lua
+arang-core   -> editor state/primitives, no terminal/lua
+arang-lua    -> mlua host, arang.* API, hooks, render snapshot
+arang-tui    -> crossterm input + ratatui rendering
+arang        -> CLI, embedded runtime, wiring
+runtime/     -> default Lua behavior
 ```
 
 ## Data flow
 
-1. TUI membaca event keyboard/paste/resize.
-2. `arang-tui` mengubah key menjadi string canonical.
+1. The TUI reads keyboard/paste/resize events.
+2. `arang-tui` converts keys to canonical strings.
 3. `arang-lua::Host::handle_key`:
-   - jika prompt aktif, key dikirim ke prompt core;
-   - jika tidak, key masuk `Keymaps` (active map);
-   - action memanggil command Lua; unhandled key memicu event `key`.
-4. Lua memutasi state lewat `arang.*`.
-5. Host membandingkan `content_revision`; jika berubah emit `buffer:change`.
-6. Host membangun `ViewData`:
-   - snapshot buffer/viewport;
-   - panggil hook `ui.gutter`, `ui.highlight`, `ui.statusline`, `ui.cmdline`;
-   - jalankan overlay.
-7. TUI menggambar `ViewData` dengan ratatui.
+   - if a prompt is active, the key goes to the core prompt;
+   - otherwise the key goes through `Keymaps` (active map);
+   - an action calls a Lua command; an unhandled key emits the `key` event.
+4. Lua mutates state through `arang.*`.
+5. The host compares `content_revision`; if it changed, it emits `buffer:change`.
+6. The host builds `ViewData`:
+   - snapshots buffer/viewport;
+   - calls `ui.gutter`, `ui.highlight`, `ui.statusline`, `ui.cmdline` hooks;
+   - runs overlays.
+7. The TUI draws `ViewData` with ratatui.
 
-## Batas kernel
+## Kernel boundary
 
-Kernel (`arang-core`) punya:
+The kernel (`arang-core`) has:
 
-- `Buffer`: ropey text, cursor, scroll, undo/redo snapshot, filetype detection.
-- `Editor`: banyak buffer, active buffer, prompt, selection, options, clipboard, message, revision.
-- `Keymaps`: named map, multi-key sequence, pending/replay.
-- `StyleSpec`/`Value`: tipe data netral untuk API.
+- `Buffer`: ropey text, cursor, scroll, undo/redo snapshots, filetype detection.
+- `Editor`: multiple buffers, active buffer, prompt, selection, options, clipboard, message, revision.
+- `Keymaps`: named maps, multi-key sequences, pending/replay.
+- `StyleSpec`/`Value`: neutral data types for the API.
 
-Kernel tidak punya: normal/insert mode, command registry, plugin loader, syntax highlighting, statusline layout.
+The kernel does not have: normal/insert modes, command registry, plugin loader, syntax highlighting, statusline layout.
 
 ## Lua host
 
-`Host` memegang `Lua` dan `Rc<Shared>`.
+`Host` owns `Lua` and `Rc<Shared>`.
 
-- `Shared` berisi `Editor`, `Keymaps`, ukuran terminal, log path, config/runtime path.
-- `api.rs` mendaftarkan namespace `arang.*`.
-- `prelude.rs` membuat registry `__arang` untuk hooks, commands, overlays, prompt callbacks.
-- `prepare_view` menghindari borrow `RefCell` saat memanggil Lua: snapshot data dulu, lalu panggil hook.
+- `Shared` contains `Editor`, `Keymaps`, terminal size, log path, config/runtime paths.
+- `api.rs` registers the `arang.*` namespaces.
+- `prelude.rs` creates the `__arang` registry for hooks, commands, overlays, prompt callbacks.
+- `prepare_view` avoids holding `RefCell` borrows across Lua calls: snapshot data first, then call hooks.
 
-## Runtime default
+## Default runtime
 
-Default runtime adalah implementasi referensi, bukan bagian kernel. User dapat:
+The default runtime is a reference implementation, not part of the kernel. Users can:
 
-- mengganti seluruh runtime dengan `--runtime`;
-- override behavior lewat config/plugin;
-- bind key ke fungsi Lua atau command name;
-- mengganti hook UI.
+- replace the whole runtime with `--runtime`;
+- override behavior through config/plugins;
+- bind keys to Lua functions or command names;
+- replace UI hooks.
 
-## Keamanan/perilaku
+## Safety/behavior
 
-- Lua error ditangkap dan dilaporkan sebagai message/log.
-- Hook error UI di-throttle per hook name.
-- Project config tidak otomatis dimuat kecuali `--project-config`.
-- Runtime di-embed dan diekstrak ke cache content-hash agar bisa dipakai oleh `require`.
+- Lua errors are caught and reported as messages/logs.
+- UI hook errors are throttled per hook name.
+- Project config is not loaded automatically unless `--project-config`.
+- The runtime is embedded and extracted to a content-hashed cache so `require` works normally.

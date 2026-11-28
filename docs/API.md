@@ -1,26 +1,26 @@
 # Arang Lua API
 
-Dokumen ini mendeskripsikan API yang diekspos ke Lua oleh `arang-lua`. API ini stabil sebatas v0.1 dan sengaja kecil; perilaku editor dibangun di atasnya.
+This document describes the Lua API exposed by `arang-lua`. The API is intentionally small; editor behavior is built on top of it.
 
-## Konvensi
+## Conventions
 
-- Baris/kolom di Lua **1-based**.
-- Key string canonical: `a`, `C-s`, `A-x`, `Esc`, `Enter`, `BSpace`, `Tab`, `S-Tab`, `Del`, `Space`, `Up`, `F1`, dst.
-- Hook UI dipanggil saat render; jangan lakukan kerja berat.
-- Error Lua dilaporkan ke log/message; hook error di-throttle agar tidak spam.
+- Lua lines/columns are **1-based**.
+- Canonical key strings: `a`, `C-s`, `A-x`, `Esc`, `Enter`, `BSpace`, `Tab`, `S-Tab`, `Del`, `Space`, `Up`, `F1`, etc.
+- UI hooks are called during rendering; avoid heavy work inside them.
+- Lua errors are reported to log/message; UI hook errors are throttled to avoid spam.
 
-## Namespace
+## Namespaces
 
 ### `arang`
 
-- `arang.version`: versi string.
+- `arang.version`: version string.
 - `arang.api_version`: integer.
 - `arang.config`: `{ dir, file, runtime }`.
 - `arang.on(event, fn) -> id`
 - `arang.off(id)`
 - `arang.emit(event, ...)`
 
-Event bawaan: `startup`, `quit`, `key`, `paste`, `command`, `buffer:open`, `buffer:save`, `buffer:close`, `buffer:change`, `mode:change`.
+Built-in events: `startup`, `quit`, `key`, `paste`, `command`, `buffer:open`, `buffer:save`, `buffer:close`, `buffer:change`, `mode:change`.
 
 ### `arang.editor`
 
@@ -38,17 +38,17 @@ Event bawaan: `startup`, `quit`, `key`, `paste`, `command`, `buffer:open`, `buff
 - `clipboard([text])`
 - `cwd()`
 
-Option default: `mode`, `line_numbers`, `relative_numbers`, `tab_width`, `scroll_margin`, `gutter_width`.
+Default options: `mode`, `line_numbers`, `relative_numbers`, `tab_width`, `scroll_margin`, `gutter_width`.
 
 ### `arang.buffer`
 
-Buffer id adalah integer. Jika `id` diabaikan, pakai buffer aktif.
+Buffer ids are integers. If `id` is omitted, the active buffer is used.
 
 - `new([opts])` opts: `{ name, lines }`
-- `open(path)` membuka path; jika belum ada, membuat buffer baru yang terasosiasi ke path.
+- `open(path)` opens a path; if it does not exist, creates a buffer associated with that path.
 - `save([id|path], [path])`
 - `close([id], [force])`
-- `list()` -> list info buffer.
+- `list()` -> list of buffer info tables.
 - `info([id])`
 - `current()`
 - `focus(id)`
@@ -59,7 +59,7 @@ Buffer id adalah integer. Jika `id` diabaikan, pakai buffer aktif.
 - `set_line(number, text[, id])`
 - `line_count([id])`
 - `text([id])`
-- `insert(text[, id])` di cursor aktif.
+- `insert(text[, id])` at active cursor.
 - `insert_at(line, col, text[, id])`
 - `delete(start_line, start_col, end_line, end_col[, id])` end exclusive.
 - `cursor([id])` -> `{line,col}`
@@ -85,7 +85,7 @@ Buffer id adalah integer. Jika `id` diabaikan, pakai buffer aktif.
 
 ### `arang.key`
 
-- `bind(map, lhs, rhs[, args])` rhs: command name atau function.
+- `bind(map, lhs, rhs[, args])` rhs: command name or function.
 - `unbind(map, lhs)`
 - `use(map)` set active map.
 - `current()`
@@ -95,7 +95,7 @@ Buffer id adalah integer. Jika `id` diabaikan, pakai buffer aktif.
 - `is_bound(map, lhs)`
 - `maps()`
 
-`feed` key dilakukan host saat input TUI; Lua biasanya hanya bind.
+Keys are fed by the host during TUI input; Lua usually only binds them.
 
 ### `arang.cmd`
 
@@ -107,9 +107,9 @@ Buffer id adalah integer. Jika `id` diabaikan, pakai buffer aktif.
 
 ### `arang.ui`
 
-- `statusline(fn|nil)` fn(ctx) -> string atau segments.
+- `statusline(fn|nil)` fn(ctx) -> string or segments.
 - `gutter(fn|nil)` fn(line, ctx) -> string.
-- `cmdline(fn|nil)` fn(ctx) -> string atau segments.
+- `cmdline(fn|nil)` fn(ctx) -> string or segments.
 - `highlight(fn|nil)` fn(text, line, filetype, buf_id) -> spans.
 - `overlay(fn)` -> id; fn(ctx, draw). draw: `text(x,y,text,style)`, `fill(x,y,w,h,style)`, `box(x,y,w,h,opts)`, `cursor(x,y)`.
 - `remove_overlay(id)`
@@ -119,16 +119,16 @@ Buffer id adalah integer. Jika `id` diabaikan, pakai buffer aktif.
 - `size()` -> `{width,height}`
 - `redraw()`
 
-Segment: `{ text="...", style={...}, align="left|right" }` atau string.
+Segment: `{ text="...", style={...}, align="left|right" }` or string.
 Style: `{ fg="#rrggbb"|name|0..255, bg=..., bold, italic, underline, dim, reverse, strike }`.
 Span: `{ start=byte1, stop=byteN, style={...} }` (1-based byte, inclusive).
 
 ### `arang.log`
 
 - `info(...)`, `warn(...)`, `error(...)`, `debug(...)`
-- `file()` path log aktif atau nil.
+- `file()` active log path or nil.
 
-## Contoh
+## Example
 
 ```lua
 arang.key.bind("normal", "Space h", function()
