@@ -1,0 +1,12 @@
+[package]
+name = "arang-lua"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Lua host and extension API for the Arang editor"
+
+[dependencies]
+arang-core = { path = "../arang-core" }
+anyhow.workspace = true
+mlua.workspace = true

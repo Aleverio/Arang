@@ -1,0 +1,21 @@
+//! Arang core: the editor kernel.
+//!
+//! The kernel is intentionally small. It provides text buffers, a cursor,
+//! viewport scrolling, undo/redo, key sequence resolution and options. It has
+//! no notion of modes, commands, plugins or terminals: those are provided by
+//! the Lua runtime and the TUI layer.
+
+pub mod buffer;
+pub mod editor;
+pub mod error;
+pub mod keymap;
+pub mod style;
+pub mod util;
+pub mod value;
+
+pub use buffer::{Buffer, Cursor, Scroll};
+pub use editor::{Editor, Message, MessageLevel, Prompt, PromptEvent};
+pub use error::{Error, Result};
+pub use keymap::{Action, Keymaps, Outcome};
+pub use style::{ColorSpec, StyleSpec};
+pub use value::Value;

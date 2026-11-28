@@ -1,0 +1,15 @@
+[package]
+name = "arang-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Ratatui frontend for the Arang editor"
+
+[dependencies]
+arang-core = { path = "../arang-core" }
+arang-lua = { path = "../arang-lua" }
+anyhow.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+unicode-width.workspace = true

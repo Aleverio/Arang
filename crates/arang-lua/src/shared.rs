@@ -1,0 +1,56 @@
+//! State shared between the Rust host and the Lua API closures.
+
+use std::cell::{Cell, RefCell};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use arang_core::{Editor, Keymaps};
+
+pub struct Shared {
+    pub editor: Rc<RefCell<Editor>>,
+    pub keymaps: Rc<RefCell<Keymaps>>,
+    /// Last known terminal size, updated by the frontend.
+    pub size: Cell<(u16, u16)>,
+    pub log_path: RefCell<Option<PathBuf>>,
+    pub config_dir: Option<PathBuf>,
+    pub config_file: Option<PathBuf>,
+    pub runtime_dir: PathBuf,
+}
+
+impl Shared {
+    pub fn new(
+        runtime_dir: PathBuf,
+        config_dir: Option<PathBuf>,
+        config_file: Option<PathBuf>,
+        log_path: Option<PathBuf>,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            editor: Rc::new(RefCell::new(Editor::new())),
+            keymaps: Rc::new(RefCell::new(Keymaps::new())),
+            size: Cell::new((80, 24)),
+            log_path: RefCell::new(log_path),
+            config_dir,
+            config_file,
+            runtime_dir,
+        })
+    }
+
+    pub fn log(&self, level: &str, message: &str) {
+        let Some(path) = self.log_path.borrow().clone() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(file, "[{stamp}] {level}: {message}");
+        }
+    }
+}

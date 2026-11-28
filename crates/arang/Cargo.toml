@@ -1,0 +1,29 @@
+[package]
+name = "arang"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Arang: a hackable terminal text editor kernel"
+
+[lib]
+name = "arang"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ar"
+path = "src/bin/ar.rs"
+
+[[bin]]
+name = "arg"
+path = "src/bin/arg.rs"
+
+[[bin]]
+name = "arang"
+path = "src/bin/arang.rs"
+
+[dependencies]
+arang-core = { path = "../arang-core" }
+arang-lua = { path = "../arang-lua" }
+arang-tui = { path = "../arang-tui" }
+anyhow.workspace = true
