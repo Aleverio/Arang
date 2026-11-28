@@ -59,10 +59,12 @@ pub fn check() -> Result<Option<String>> {
         if ver <= current {
             continue;
         }
-        let has_asset = release
-            .assets
-            .iter()
-            .any(|a| a.name.contains(target) || a.name.contains("unknown-linux-musl"));
+        let has_asset = release.assets.iter().any(|a| {
+            a.name.contains(target)
+                && (a.name.ends_with(".tar.gz")
+                    || a.name.ends_with(".zip"))
+                && !a.name.ends_with("-setup.exe")
+        });
         if !has_asset {
             continue;
         }

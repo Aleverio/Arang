@@ -73,9 +73,11 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             archive: zip
+            installer: windows
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
             archive: zip
+            installer: windows
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -135,13 +137,81 @@ jobs:
             tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
             echo "ASSET=dist/${NAME}.tar.gz" >> "$GITHUB_ENV"
           fi
-          echo "ASSET_NAME=$(basename "$ASSET")" >> "$GITHUB_ENV"
+          echo "PKG_NAME=${NAME}" >> "$GITHUB_ENV"
+          echo "PKG_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "PKG_DIST=${DIST}" >> "$GITHUB_ENV"
+
+      - name: Build Windows installer
+        if: matrix.installer == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ env.PKG_VERSION }}".TrimStart('v')
+          if ($version -notmatch '^\d+\.\d+\.\d+') { $version = "0.0.0" }
+          $dist = "${{ env.PKG_DIST }}".Replace('/', '\')
+          $name = "${{ env.PKG_NAME }}"
+          $iss = "dist\installer.iss"
+          $arch = if ("${{ matrix.target }}" -eq "aarch64-pc-windows-msvc") { "arm64" } else { "x64compatible" }
+          $archMode = if ("${{ matrix.target }}" -eq "aarch64-pc-windows-msvc") { "ArchitecturesAllowed=arm64`r`nArchitecturesInstallIn64BitMode=arm64" } else { "ArchitecturesAllowed=x64compatible`r`nArchitecturesInstallIn64BitMode=x64compatible" }
+          @"
+          [Setup]
+          AppName=Arang
+          AppVersion=$version
+          AppPublisher=Aleverio
+          AppPublisherURL=https://github.com/Aleverio/Arang
+          AppSupportURL=https://github.com/Aleverio/Arang/issues
+          AppUpdatesURL=https://github.com/Aleverio/Arang/releases
+          DefaultDirName={autopf}\Arang
+          DefaultGroupName=Arang
+          DisableProgramGroupPage=yes
+          OutputDir=dist
+          OutputBaseFilename=$name-setup
+          Compression=lzma
+          SolidCompression=yes
+          WizardStyle=modern
+          PrivilegesRequired=lowest
+          $archMode
+
+          [Languages]
+          Name: "english"; MessagesFile: "compiler:Default.isl"
+
+          [Files]
+          Source: "$dist\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Registry]
+          Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: NeedsAddPath('{app}')
+
+          [Icons]
+          Name: "{group}\Arang"; Filename: "{app}\ar.exe"
+          Name: "{group}\Uninstall Arang"; Filename: "{uninstallexe}"
+
+          [Code]
+          function NeedsAddPath(Param: string): boolean;
+          var
+            OrigPath: string;
+          begin
+            if not RegQueryStringValue(HKCU, 'Environment', 'Path', OrigPath) then
+            begin
+              Result := True;
+              exit;
+            end;
+            Result := Pos(';' + Uppercase(Param) + ';', ';' + Uppercase(OrigPath) + ';') = 0;
+          end;
+          "@ | Set-Content -Path $iss -Encoding UTF8
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source }
+          if (-not $iscc) { throw "Inno Setup (ISCC.exe) not found" }
+          & $iscc $iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          echo "INSTALLER=dist/$name-setup.exe" >> $env:GITHUB_ENV
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: arang-${{ matrix.target }}
-          path: ${{ env.ASSET }}
+          path: |
+            ${{ env.ASSET }}
+            dist/*-setup.exe
           if-no-files-found: error
 
   release:
