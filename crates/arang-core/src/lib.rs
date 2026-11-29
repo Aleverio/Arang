@@ -9,6 +9,7 @@ pub mod buffer;
 pub mod editor;
 pub mod error;
 pub mod keymap;
+pub mod pal;
 pub mod style;
 pub mod util;
 pub mod value;
@@ -18,6 +19,10 @@ pub use buffer::{Buffer, Cursor, Scroll};
 pub use editor::{Editor, Message, MessageLevel, Prompt, PromptEvent};
 pub use error::{Error, Result};
 pub use keymap::{Action, Keymaps, Outcome};
+pub use pal::{
+    Clock, Fs, Input, KeyEvent, Resource, StdClock, StdFs, StdInput, StdResource, StdTerminal,
+    Terminal,
+};
 pub use style::{ColorSpec, StyleSpec};
 pub use value::Value;
 pub use view::*;

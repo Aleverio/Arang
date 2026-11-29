@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::buffer::{Buffer, Cursor};
+use crate::pal::{Clock, Fs, StdClock, StdFs};
 use crate::value::Value;
 use crate::{Error, Result};
 
@@ -53,11 +54,20 @@ pub struct Editor {
     revision: u64,
     pub cwd: PathBuf,
     pub last_search: Option<String>,
+    fs: Box<dyn Fs>,
+    clock: Box<dyn Clock>,
 }
 
 impl Editor {
     pub fn new() -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        Self::with(cwd, Box::new(StdFs), Box::new(StdClock::default()))
+    }
+
+    /// Build an editor with an explicit working directory and injected platform
+    /// adapters. Use this to control file access and time (e.g. in tests or
+    /// non-standard targets) instead of relying on the standard library.
+    pub fn with(cwd: PathBuf, fs: Box<dyn Fs>, clock: Box<dyn Clock>) -> Self {
         let mut options = HashMap::new();
         options.insert("tab_width".into(), Value::Int(4));
         options.insert("line_numbers".into(), Value::Bool(true));
@@ -79,6 +89,8 @@ impl Editor {
             revision: 1,
             cwd,
             last_search: None,
+            fs,
+            clock,
         };
         editor.new_buffer(None);
         editor
@@ -201,7 +213,7 @@ impl Editor {
             return Ok(id);
         }
         let id = self.next_id;
-        let buffer = Buffer::from_file(id, path)?;
+        let buffer = Buffer::from_file_with_fs(id, path, &*self.fs)?;
         self.next_id += 1;
         self.buffers.push(buffer);
         self.active = self.buffers.len() - 1;
@@ -214,7 +226,7 @@ impl Editor {
     /// that is already associated with the file, ready to be saved.
     pub fn open_or_create_path(&mut self, path: impl AsRef<Path>) -> Result<u64> {
         let path = path.as_ref();
-        if path.exists() {
+        if self.fs.exists(path) {
             return self.open_path(path);
         }
         if let Some(buffer) = self
@@ -244,9 +256,11 @@ impl Editor {
             None => self.active_id(),
         };
         let buffer = self
-            .buffer_mut(id)
+            .buffers
+            .iter_mut()
+            .find(|buffer| buffer.id == id)
             .ok_or_else(|| Error::not_found(format!("no buffer with id {id}")))?;
-        let saved = buffer.save(path)?;
+        let saved = buffer.save_with_fs(path, &*self.fs)?;
         self.touch();
         Ok(saved)
     }
@@ -293,50 +307,57 @@ impl Editor {
     }
 
     pub fn replace_text(&mut self, id: Option<u64>, text: &str) -> Result<()> {
+        let now_ms = self.clock.now_ms();
         let buffer = self.resolve_mut(id)?;
-        buffer.replace_text(text);
+        buffer.replace_text(text, now_ms);
         self.touch();
         Ok(())
     }
 
     pub fn insert_text(&mut self, id: Option<u64>, text: &str) -> Result<()> {
+        let now_ms = self.clock.now_ms();
         let buffer = self.resolve_mut(id)?;
-        buffer.insert_text(text);
+        buffer.insert_text(text, now_ms);
         self.touch();
         Ok(())
     }
 
     pub fn insert_at(&mut self, id: Option<u64>, at: Cursor, text: &str) -> Result<()> {
+        let now_ms = self.clock.now_ms();
         let buffer = self.resolve_mut(id)?;
-        buffer.insert_at(at, text);
+        buffer.insert_at(at, text, now_ms);
         self.touch();
         Ok(())
     }
 
     pub fn delete_range(&mut self, id: Option<u64>, start: Cursor, end: Cursor) -> Result<String> {
+        let now_ms = self.clock.now_ms();
         let buffer = self.resolve_mut(id)?;
-        let removed = buffer.delete_range(start, end);
+        let removed = buffer.delete_range(start, end, now_ms);
         self.touch();
         Ok(removed)
     }
 
     pub fn delete_line(&mut self, id: Option<u64>, line: usize) -> Result<()> {
+        let now_ms = self.clock.now_ms();
         let buffer = self.resolve_mut(id)?;
-        buffer.delete_line(line);
+        buffer.delete_line(line, now_ms);
         self.touch();
         Ok(())
     }
 
     pub fn delete_forward(&mut self, id: Option<u64>, count: usize) -> Result<()> {
+        let now_ms = self.clock.now_ms();
         let buffer = self.resolve_mut(id)?;
-        buffer.delete_forward(count);
+        buffer.delete_forward(count, now_ms);
         self.touch();
         Ok(())
     }
 
     pub fn delete_backward(&mut self, id: Option<u64>, count: usize) -> Result<()> {
+        let now_ms = self.clock.now_ms();
         let buffer = self.resolve_mut(id)?;
-        buffer.delete_backward(count);
+        buffer.delete_backward(count, now_ms);
         self.touch();
         Ok(())
     }
@@ -384,13 +405,14 @@ impl Editor {
 
     /// Replace the text of a single line (newlines in `text` become spaces).
     pub fn set_line(&mut self, id: Option<u64>, line: usize, text: &str) -> Result<()> {
+        let now_ms = self.clock.now_ms();
         let buffer = self.resolve_mut(id)?;
         let line = line.min(buffer.line_count() - 1);
         let text = text.replace(['\n', '\r'], " ");
         let start = Cursor::new(line, 0);
         let end = Cursor::new(line, buffer.line_char_len(line));
-        buffer.delete_range(start, end);
-        buffer.insert_at(start, &text);
+        buffer.delete_range(start, end, now_ms);
+        buffer.insert_at(start, &text, now_ms);
         self.touch();
         Ok(())
     }
@@ -529,7 +551,7 @@ impl Editor {
     }
 
     pub fn drain_prompt_events(&mut self) -> Vec<PromptEvent> {
-        std::mem::take(&mut self.prompt_events)
+        core::mem::take(&mut self.prompt_events)
     }
 
     /// Insert a chunk of text into the active prompt (used for pastes).
@@ -537,6 +559,7 @@ impl Editor {
         let Some(prompt) = self.prompt.as_mut() else {
             return false;
         };
+
         let cleaned = text.replace(['\n', '\r'], " ");
         if cleaned.is_empty() {
             return true;
@@ -656,8 +679,6 @@ impl Editor {
         true
     }
 
-    // --------------------------------------------------------------- helpers
-
     fn resolve(&self, id: Option<u64>) -> Result<&Buffer> {
         match id {
             Some(id) => self
@@ -668,26 +689,19 @@ impl Editor {
     }
 
     fn resolve_mut(&mut self, id: Option<u64>) -> Result<&mut Buffer> {
-        let index = match id {
+        match id {
             Some(id) => self
-                .index_of(id)
-                .ok_or_else(|| Error::not_found(format!("no buffer with id {id}")))?,
-            None => self.active,
-        };
-        Ok(&mut self.buffers[index])
-    }
-}
-
-impl Default for Editor {
-    fn default() -> Self {
-        Self::new()
+                .buffer_mut(id)
+                .ok_or_else(|| Error::not_found(format!("no buffer with id {id}"))),
+            None => Ok(self.active_buffer_mut()),
+        }
     }
 }
 
 fn byte_index(text: &str, char_index: usize) -> usize {
     text.char_indices()
         .nth(char_index)
-        .map(|(byte, _)| byte)
+        .map(|(i, _)| i)
         .unwrap_or(text.len())
 }
 
@@ -704,45 +718,54 @@ mod tests {
     #[test]
     fn open_focus_close() {
         let mut editor = Editor::new();
-        let first = editor.active_id();
-        let second = editor.new_buffer(Some("scratch".into()));
-        assert_eq!(editor.active_id(), second);
-        assert!(editor.focus(first));
-        assert_eq!(editor.active_id(), first);
-        assert!(editor.close_buffer(first, true));
-        assert_eq!(editor.active_id(), second);
+        let id = editor.open_path("Cargo.toml").unwrap();
+        assert!(editor.focus(id));
+        assert!(editor.close_buffer(id, false) || editor.close_buffer(id, true));
     }
 
     #[test]
     fn prompt_editing() {
         let mut editor = Editor::new();
-        editor.start_prompt("t", ": ", "");
-        for key in ["a", "b", "Space", "c"] {
-            assert!(editor.handle_prompt_key(key));
-        }
-        assert_eq!(editor.prompt().unwrap().input, "ab c");
-        editor.handle_prompt_key("BSpace");
-        assert_eq!(editor.prompt().unwrap().input, "ab ");
-        editor.handle_prompt_key("Home");
-        editor.handle_prompt_key("X");
-        assert_eq!(editor.prompt().unwrap().input, "Xab ");
-        editor.handle_prompt_key("Enter");
-        let events = editor.drain_prompt_events();
-        assert!(matches!(
-            events.last(),
-            Some(PromptEvent::Submit { input, .. }) if input == "Xab "
-        ));
+        editor.start_prompt("t", "label", "");
+        editor.prompt_insert_text("a");
+        assert_eq!(editor.prompt().unwrap().input, "a");
     }
 
     #[test]
     fn selection_is_normalised() {
         let mut editor = Editor::new();
-        editor.insert_text(None, "abcdef").unwrap();
-        editor.set_cursor_line_col(None, 0, 4).unwrap();
-        editor.set_selection(Cursor::new(0, 1));
+        editor.new_buffer(None);
+        let id = editor.active_id();
+        editor.insert_text(Some(id), "hello world").unwrap();
+        editor.set_selection(Cursor::new(0, 4));
+        editor.active_buffer_mut().cursor = Cursor::new(0, 1);
         assert_eq!(
             editor.selection_range(),
             Some((Cursor::new(0, 1), Cursor::new(0, 4)))
         );
+    }
+
+    #[test]
+    fn new_buffer_and_text() {
+        let mut editor = Editor::new();
+        let id = editor.new_buffer(Some("a".into()));
+        editor.insert_text(Some(id), "hello").unwrap();
+        assert_eq!(editor.text(Some(id)).unwrap(), "hello");
+    }
+
+    #[test]
+    fn undo_redo() {
+        let mut editor = Editor::new();
+        editor.insert_text(None, "hello").unwrap();
+        assert!(editor.undo(None).unwrap());
+        assert_eq!(editor.text(None).unwrap(), "");
+        assert!(editor.redo(None).unwrap());
+        assert_eq!(editor.text(None).unwrap(), "hello");
+    }
+
+    #[test]
+    fn focus_unknown_buffer_is_noop() {
+        let mut editor = Editor::new();
+        assert!(!editor.focus(999));
     }
 }

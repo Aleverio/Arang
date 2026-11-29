@@ -1,11 +1,10 @@
 //! Text buffers with cursor, viewport and a snapshot based undo history.
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use ropey::Rope;
 
+use crate::pal::{Fs, StdFs};
 use crate::util::{display_col, number_width};
 use crate::{Error, Result};
 
@@ -31,7 +30,7 @@ pub struct Scroll {
     pub left: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum EditKind {
     Insert,
     Delete,
@@ -46,7 +45,7 @@ struct Snapshot {
 }
 
 const HISTORY_LIMIT: usize = 500;
-const COALESCE: Duration = Duration::from_millis(400);
+const COALESCE_MS: u64 = 400;
 
 pub struct Buffer {
     pub id: u64,
@@ -63,7 +62,8 @@ pub struct Buffer {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     last_kind: Option<EditKind>,
-    last_edit: Option<Instant>,
+    /// Last edit time in milliseconds (from the injected `Clock`).
+    last_edit: Option<u64>,
 }
 
 impl Buffer {
@@ -94,8 +94,12 @@ impl Buffer {
     }
 
     pub fn from_file(id: u64, path: impl AsRef<Path>) -> Result<Self> {
+        Self::from_file_with_fs(id, path, &StdFs)
+    }
+
+    pub fn from_file_with_fs(id: u64, path: impl AsRef<Path>, fs: &dyn Fs) -> Result<Self> {
         let path = path.as_ref();
-        let bytes = fs::read(path)?;
+        let bytes = fs.read(path)?;
         let text = String::from_utf8(bytes)
             .map_err(|_| Error::msg(format!("{} is not valid UTF-8", path.display())))?;
         let mut buffer = Self::from_text(id, display_name(path), &text);
@@ -166,18 +170,18 @@ impl Buffer {
 
     // ----------------------------------------------------------------- edits
 
-    pub fn replace_text(&mut self, text: &str) {
-        self.push_history(EditKind::Other);
+    pub fn replace_text(&mut self, text: &str, now_ms: u64) {
+        self.push_history(EditKind::Other, now_ms);
         self.rope = Rope::from_str(&normalize_newlines(text));
         self.cursor = self.clamp_cursor(self.cursor);
         self.modified = true;
     }
 
-    pub fn insert_text(&mut self, text: &str) {
-        self.insert_at(self.cursor, text);
+    pub fn insert_text(&mut self, text: &str, now_ms: u64) {
+        self.insert_at(self.cursor, text, now_ms);
     }
 
-    pub fn insert_at(&mut self, at: Cursor, text: &str) {
+    pub fn insert_at(&mut self, at: Cursor, text: &str, now_ms: u64) {
         let text = normalize_newlines(text);
         if text.is_empty() {
             return;
@@ -187,7 +191,7 @@ impl Buffer {
         } else {
             EditKind::Insert
         };
-        self.push_history(kind);
+        self.push_history(kind, now_ms);
         let index = self.cursor_to_char(at);
         self.rope.insert(index, &text);
         self.cursor = self.char_to_cursor(index + text.chars().count());
@@ -195,7 +199,7 @@ impl Buffer {
     }
 
     /// Delete the range `start..end` (order does not matter) and return it.
-    pub fn delete_range(&mut self, start: Cursor, end: Cursor) -> String {
+    pub fn delete_range(&mut self, start: Cursor, end: Cursor, now_ms: u64) -> String {
         let (start, end) = if start <= end {
             (start, end)
         } else {
@@ -212,14 +216,14 @@ impl Buffer {
         } else {
             EditKind::Delete
         };
-        self.push_history(kind);
+        self.push_history(kind, now_ms);
         self.rope.remove(start_index..end_index);
         self.cursor = self.char_to_cursor(start_index);
         self.modified = true;
         removed
     }
 
-    pub fn delete_forward(&mut self, count: usize) {
+    pub fn delete_forward(&mut self, count: usize, now_ms: u64) {
         if count == 0 {
             return;
         }
@@ -227,11 +231,11 @@ impl Buffer {
         let end = (start + count).min(self.rope.len_chars());
         if end > start {
             let end_cursor = self.char_to_cursor(end);
-            self.delete_range(self.cursor, end_cursor);
+            self.delete_range(self.cursor, end_cursor, now_ms);
         }
     }
 
-    pub fn delete_backward(&mut self, count: usize) {
+    pub fn delete_backward(&mut self, count: usize, now_ms: u64) {
         if count == 0 {
             return;
         }
@@ -239,11 +243,11 @@ impl Buffer {
         let start = end.saturating_sub(count);
         if start < end {
             let start_cursor = self.char_to_cursor(start);
-            self.delete_range(start_cursor, self.cursor);
+            self.delete_range(start_cursor, self.cursor, now_ms);
         }
     }
 
-    pub fn delete_line(&mut self, line: usize) {
+    pub fn delete_line(&mut self, line: usize, now_ms: u64) {
         let count = self.line_count();
         let line = line.min(count - 1);
         let start = Cursor::new(line, 0);
@@ -255,11 +259,15 @@ impl Buffer {
         if start == end {
             if count > 1 {
                 let previous_len = self.line_char_len(line - 1);
-                self.delete_range(Cursor::new(line - 1, previous_len), Cursor::new(line, 0));
+                self.delete_range(
+                    Cursor::new(line - 1, previous_len),
+                    Cursor::new(line, 0),
+                    now_ms,
+                );
             }
             return;
         }
-        self.delete_range(start, end);
+        self.delete_range(start, end, now_ms);
     }
 
     // ---------------------------------------------------------------- history
@@ -272,14 +280,13 @@ impl Buffer {
         }
     }
 
-    fn push_history(&mut self, kind: EditKind) {
+    fn push_history(&mut self, kind: EditKind, now_ms: u64) {
         self.version = self.version.wrapping_add(1);
-        let now = Instant::now();
         let coalesce = self.last_kind == Some(kind)
             && kind != EditKind::Other
             && self
                 .last_edit
-                .is_some_and(|last| now.duration_since(last) < COALESCE);
+                .is_some_and(|last| now_ms.saturating_sub(last) < COALESCE_MS);
         if !coalesce {
             self.undo.push(self.snapshot());
             if self.undo.len() > HISTORY_LIMIT {
@@ -288,7 +295,7 @@ impl Buffer {
         }
         self.redo.clear();
         self.last_kind = Some(kind);
-        self.last_edit = Some(now);
+        self.last_edit = Some(now_ms);
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
@@ -371,6 +378,10 @@ impl Buffer {
     // ------------------------------------------------------------------- disk
 
     pub fn save(&mut self, path: Option<PathBuf>) -> Result<PathBuf> {
+        self.save_with_fs(path, &StdFs)
+    }
+
+    pub fn save_with_fs(&mut self, path: Option<PathBuf>, fs: &dyn Fs) -> Result<PathBuf> {
         let target = match path.or_else(|| self.path.clone()) {
             Some(path) => path,
             None => return Err(Error::msg("buffer has no file name (use :w <path>)")),
@@ -381,7 +392,7 @@ impl Buffer {
             self.rope = Rope::from_str(&text);
             self.cursor = self.clamp_cursor(self.cursor);
         }
-        fs::write(&target, text)?;
+        fs.write(&target, text.as_bytes())?;
         self.name = display_name(&target);
         self.filetype = detect_filetype(&target).map(str::to_string);
         self.path = Some(target.clone());
@@ -454,7 +465,7 @@ mod tests {
     #[test]
     fn insert_and_cursor() {
         let mut buffer = Buffer::new(1);
-        buffer.insert_text("hello\nworld");
+        buffer.insert_text("hello\nworld", 0);
         assert_eq!(buffer.text(), "hello\nworld");
         assert_eq!(buffer.cursor, Cursor::new(1, 5));
         assert_eq!(buffer.line_count(), 2);
@@ -464,7 +475,7 @@ mod tests {
     #[test]
     fn delete_ranges_across_lines() {
         let mut buffer = Buffer::from_text(1, "t", "one\ntwo\nthree");
-        buffer.delete_range(Cursor::new(0, 1), Cursor::new(1, 2));
+        buffer.delete_range(Cursor::new(0, 1), Cursor::new(1, 2), 0);
         assert_eq!(buffer.text(), "oo\nthree");
         assert_eq!(buffer.cursor, Cursor::new(0, 1));
     }
@@ -472,9 +483,9 @@ mod tests {
     #[test]
     fn undo_coalesces_typing() {
         let mut buffer = Buffer::new(1);
-        buffer.insert_text("a");
-        buffer.insert_text("b");
-        buffer.insert_text("c");
+        buffer.insert_text("a", 0);
+        buffer.insert_text("b", 0);
+        buffer.insert_text("c", 0);
         assert!(buffer.undo());
         assert_eq!(buffer.text(), "");
     }
@@ -482,8 +493,8 @@ mod tests {
     #[test]
     fn undo_redo_roundtrip() {
         let mut buffer = Buffer::new(1);
-        buffer.insert_text("hello");
-        buffer.insert_text("\nworld");
+        buffer.insert_text("hello", 0);
+        buffer.insert_text("\nworld", 0);
         assert!(buffer.undo());
         assert_eq!(buffer.text(), "hello");
         assert!(buffer.redo());
@@ -500,7 +511,7 @@ mod tests {
     #[test]
     fn delete_last_line_keeps_one_line() {
         let mut buffer = Buffer::from_text(1, "t", "a");
-        buffer.delete_line(0);
+        buffer.delete_line(0, 0);
         assert_eq!(buffer.text(), "");
         assert_eq!(buffer.line_count(), 1);
     }

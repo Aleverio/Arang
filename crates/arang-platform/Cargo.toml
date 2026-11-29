@@ -1,0 +1,10 @@
+[package]
+name = "arang-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Standard-library platform adapters (PAL) for the Arang editor"
+
+[dependencies]
+arang-core = { path = "../arang-core" }

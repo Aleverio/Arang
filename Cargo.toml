@@ -1,9 +1,9 @@
 [workspace]
-members = ["crates/arang-core", "crates/arang-lua", "crates/arang-tui", "crates/arang"]
+members = ["crates/arang-core", "crates/arang-lua", "crates/arang-tui", "crates/arang", "crates/arang-platform"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 license = "Apache-2.0"
 authors = ["Arang contributors"]

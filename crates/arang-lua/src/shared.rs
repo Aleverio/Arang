@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use arang_core::pal::{StdClock, StdFs};
 use arang_core::{Editor, Keymaps};
 
 pub struct Shared {
@@ -28,7 +29,11 @@ impl Shared {
         log_path: Option<PathBuf>,
     ) -> Rc<Self> {
         Rc::new(Self {
-            editor: Rc::new(RefCell::new(Editor::new())),
+            editor: Rc::new(RefCell::new(Editor::with(
+                std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                Box::new(StdFs),
+                Box::new(StdClock::default()),
+            ))),
             keymaps: Rc::new(RefCell::new(Keymaps::new())),
             size: Cell::new((80, 24)),
             log_path: RefCell::new(log_path),
