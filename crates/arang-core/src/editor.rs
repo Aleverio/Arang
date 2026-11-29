@@ -266,6 +266,31 @@ impl Editor {
         Ok(saved)
     }
 
+    /// Reload a buffer from its associated path using the injected filesystem.
+    ///
+    /// Returns `false` when the buffer is modified and `force` is false, so a
+    /// caller can warn the user instead of silently discarding edits. A forced
+    /// reload clears history and marks the buffer clean.
+    pub fn reload_buffer(&mut self, id: u64, force: bool) -> Result<bool> {
+        let Some(index) = self.index_of(id) else {
+            return Err(Error::not_found(format!("no buffer with id {id}")));
+        };
+        let path = self.buffers[index]
+            .path
+            .clone()
+            .ok_or_else(|| Error::msg("buffer has no file path (use :saveas <path>)"))?;
+        if !force && self.buffers[index].modified {
+            return Ok(false);
+        }
+        let bytes = self.fs.read(&path)?;
+        let text = String::from_utf8(bytes)
+            .map_err(|error| Error::msg(format!("{}: invalid UTF-8: {error}", path.display())))?;
+        self.buffers[index].set_text_clean(&text);
+        self.selection = None;
+        self.touch();
+        Ok(true)
+    }
+
     /// Returns `false` when the buffer is modified and `force` is false.
     pub fn close_buffer(&mut self, id: u64, force: bool) -> bool {
         let Some(index) = self.index_of(id) else {

@@ -512,6 +512,28 @@ function M.save()
   ed.message("wrote " .. tostring(path), "info")
 end
 
+function M.save_as_prompt()
+  arang.ui.prompt({
+    label = "save as: ",
+    on_submit = function(text)
+      local trimmed = util.trim(text)
+      if trimmed == "" then
+        return
+      end
+      local path = buf.save(util.expand(trimmed))
+      ed.message("wrote " .. tostring(path), "info")
+    end,
+  })
+end
+
+function M.reload(force)
+  if buf.reload(nil, force == true) then
+    ed.message("reloaded " .. tostring(buf.path()), "info")
+  else
+    ed.message("buffer has unsaved changes (use :reload!)", "warn")
+  end
+end
+
 function M.quit(force)
   if not force then
     local dirty = {}
@@ -730,7 +752,11 @@ function M.run_command(input)
     else
       buf.save()
     end
+  elseif command == "saveas" then
+    M.save_as_prompt()
   elseif command == "q" or command == "quit" then
+    M.quit(force)
+  elseif command == "qa" or command == "qall" then
     M.quit(force)
   elseif command == "wq" or command == "x" or command == "xit" then
     buf.save()
@@ -742,6 +768,8 @@ function M.run_command(input)
       buf.open(util.expand(rest))
       M.set_mode("normal")
     end
+  elseif command == "reload" then
+    M.reload(force)
   elseif command == "new" or command == "enew" then
     buf.new()
     M.set_mode("normal")
@@ -749,6 +777,22 @@ function M.run_command(input)
     buf.next()
   elseif command == "bp" or command == "bprev" then
     buf.prev()
+  elseif command == "ls" or command == "buffers" then
+    local current = buf.current()
+    local items = {}
+    for _, info in ipairs(buf.list()) do
+      local marker = info.id == current and "%" or " "
+      local dirty = info.modified and "+" or " "
+      items[#items + 1] = string.format(
+        "%s%s %d: %s%s",
+        marker,
+        dirty,
+        info.id,
+        info.name,
+        info.path and (" -> " .. info.path) or ""
+      )
+    end
+    ed.message(table.concat(items, "\n"), "info")
   elseif command == "bd" or command == "bclose" then
     if not buf.close(nil, force) then
       ed.message("buffer has unsaved changes (use :bd!)", "warn")
@@ -806,7 +850,10 @@ function M.run_command(input)
     require("arang.picker").open()
   elseif command == "help" then
     ed.message(
-      "Arang " .. arang.version .. " · API docs: docs/API.md · runtime: " .. arang.config.runtime,
+      "Arang " .. arang.version .. " · API docs: docs/API.md · runtime: " .. arang.config.runtime
+        .. "\nkeys: i insert · v/V visual · / search · C-p files · C-s save"
+        .. "\nfiles: :e <path> · :w [path] · :saveas · :reload · :ls · :wa"
+        .. "\nbuffers: :bn · :bp · :bd[!] · :q[!] · :qa[!]",
       "info"
     )
   elseif command == "version" then
@@ -1168,6 +1215,13 @@ function M.setup()
 
   -- Events -----------------------------------------------------------
   arang.cmd.register("editor.save", M.save)
+  arang.cmd.register("editor.save_as", M.save_as_prompt)
+  arang.cmd.register("editor.reload", function()
+    M.reload(false)
+  end)
+  arang.cmd.register("editor.buffers", function()
+    M.run_command("ls")
+  end)
   arang.cmd.register("editor.quit", function()
     M.quit(false)
   end)

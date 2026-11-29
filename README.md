@@ -74,6 +74,24 @@ arang.key.bind("normal", "Space h", "hello")
 
 Plugins are auto-loaded from `$XDG_CONFIG_HOME/arang/plugins/*.lua`.
 
+## File workflow
+
+The default runtime exposes the usual editor commands through `:`:
+
+```text
+:e <path>       open a file (new files are created on save)
+:w [path]       save the active buffer, optionally to a new path
+:saveas         prompt for a new path and save there
+:reload[!]      reload from disk; ! discards unsaved changes
+:ls             list buffers with the active marker and dirty flag
+:bn / :bp       next / previous buffer
+:bd[!]          close a buffer; ! discards unsaved changes
+:wa             save all modified buffers that have a path
+:q[!] / :qa[!]  quit; ! discards unsaved changes
+```
+
+Run `:help` inside Arang for the key and command summary.
+
 ## Update
 
 Arang can update itself from GitHub Releases:

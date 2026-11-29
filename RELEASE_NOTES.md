@@ -9,6 +9,13 @@ automatic release notes.
 Write descriptions in English. Use bullets that explain the impact on users
 rather than internal details only.
 
+## 0.1.18
+
+- Completed the Phase 3 file workflow: `:saveas`, `:reload`, `:ls`, and `:qa` are available in the default runtime.
+- Fixed `arang.buffer.save(nil, path)` so it saves the active buffer to the requested path instead of ignoring it.
+- Added `arang.buffer.reload([id], [force])` with an unsaved-changes guard and a `buffer:change` event on success.
+- Added core, Lua, and CLI smoke tests for open/edit/save/reload workflows.
+
 ## 0.1.17
 
 - All project documentation, code comments, and release notes are now in English.

@@ -1056,7 +1056,7 @@ fn buffer_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
         "save",
         lua.create_function(move |lua, (first, second): (Value, Option<String>)| {
             let (id, path) = match first {
-                Value::Nil => (None, None),
+                Value::Nil => (None, second.map(PathBuf::from)),
                 Value::Integer(id) => (Some(id as u64), second.map(PathBuf::from)),
                 Value::String(path) => (
                     None,
@@ -1080,6 +1080,34 @@ fn buffer_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
                 ],
             )?;
             Ok(saved.to_string_lossy().to_string())
+        })?,
+    )?;
+
+    let s = shared.clone();
+    table.set(
+        "reload",
+        lua.create_function(move |lua, (id, force): (Option<u64>, Option<bool>)| {
+            let id = id_or_active(&s, id);
+            let reloaded = s
+                .editor
+                .borrow_mut()
+                .reload_buffer(id, force.unwrap_or(false))
+                .map_err(core_err)?;
+            if reloaded {
+                let version = s
+                    .editor
+                    .borrow()
+                    .buffer(id)
+                    .map(|buffer| buffer.version)
+                    .unwrap_or(0);
+                emit(
+                    lua,
+                    "buffer:change",
+                    vec![Value::Integer(id as i64), Value::Integer(version as i64)],
+                )?;
+                emit_event_typed(lua, &arang_core::Event::BufferChanged { id, version })?;
+            }
+            Ok(reloaded)
         })?,
     )?;
 
@@ -1499,6 +1527,7 @@ fn buffer_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
             "new",
             "open",
             "save",
+            "reload",
             "close",
             "set_lines",
             "set_line",

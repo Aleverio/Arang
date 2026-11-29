@@ -46,7 +46,8 @@ Buffer ids are integers. If `id` is omitted, the active buffer is used.
 
 - `new([opts])` opts: `{ name, lines }`
 - `open(path)` opens a path; if it does not exist, creates a buffer associated with that path.
-- `save([id|path], [path])`
+- `save([id|path], [path])` saves the active buffer unless an id is given; `save(nil, path)` also saves the active buffer to `path`.
+- `reload([id], [force])` reloads from disk; returns `false` when the buffer is modified and `force` is not true.
 - `close([id], [force])`
 - `list()` -> list of buffer info tables.
 - `info([id])`
