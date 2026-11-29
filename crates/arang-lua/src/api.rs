@@ -3,10 +3,11 @@
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use arang_core::command::{allows_for_owner, CapabilitySet};
+use arang_core::command::{allows_for_owner, CapabilitySet, COMMAND_SOURCE_CORE};
 use arang_core::{
-    Action, Capability, CapabilityRequirement, CommandDescriptor, Cursor, MessageLevel,
-    Value as CoreValue,
+    module_owner, Action, Capability, CapabilityRequirement, CommandDescriptor, Cursor,
+    MessageLevel, ModuleKind, ModuleManifest, ModuleState, ProvidedCommand, ProvidedEvent,
+    Value as CoreValue, MODULE_MANIFEST_SCHEMA,
 };
 use mlua::{Function, Lua, MultiValue, Result, Table, Value, Variadic};
 
@@ -25,6 +26,7 @@ pub fn install(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
     arang.set("fs", fs_api(lua)?)?;
     arang.set("key", key_api(lua, shared)?)?;
     arang.set("cmd", cmd_api(lua, shared)?)?;
+    arang.set("module", module_api(lua, shared)?)?;
     arang.set("ui", ui_api(lua, shared)?)?;
     arang.set("log", log_api(lua, shared)?)?;
     arang.set("cap", cap_api(lua)?)?;
@@ -525,7 +527,10 @@ fn capability_set_for_owner(lua: &Lua, owner: &str) -> Result<CapabilitySet> {
 fn require_capability(lua: &Lua, cap: Capability) -> Result<()> {
     let owner = current_owner(lua)?;
     let grants = capability_set_for_owner(lua, &owner)?;
-    if owner_is_trusted(lua, &owner)? || allows_for_owner(&owner, &grants, &cap) {
+    if owner_is_trusted(lua, &owner)?
+        || allows_for_owner(&owner, &grants, &cap)
+        || event_wildcard_allows(&grants, &cap)
+    {
         return Ok(());
     }
     Err(runtime_error(format!(
@@ -533,6 +538,18 @@ fn require_capability(lua: &Lua, cap: Capability) -> Result<()> {
         cap.name(),
         owner
     )))
+}
+
+/// A manifest may request `event.emit:*` / `event.subscribe:*`. Those grants
+/// match every event in the corresponding namespace (A3).
+fn event_wildcard_allows(grants: &CapabilitySet, cap: &Capability) -> bool {
+    match cap {
+        Capability::EventEmit(_) => grants.contains(&Capability::EventEmit("*".to_string())),
+        Capability::EventSubscribe(_) => {
+            grants.contains(&Capability::EventSubscribe("*".to_string()))
+        }
+        _ => false,
+    }
 }
 
 fn require_event_capability(lua: &Lua, prefix: &str, event: &str) -> Result<()> {
@@ -825,6 +842,485 @@ fn cap_api(lua: &Lua) -> Result<Table> {
     )?;
 
     Ok(table)
+}
+
+// ------------------------------------------------------- module lifecycle API
+
+/// Phase 4 developer-extension API. Mutating operations are restricted to a
+/// trusted owner (host/runtime), so community modules cannot install other
+/// modules or change lifecycle state. Read-only discovery is open to everyone.
+fn module_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
+    let table = lua.create_table()?;
+    table.set("schema", MODULE_MANIFEST_SCHEMA)?;
+
+    let s = shared.clone();
+    table.set(
+        "load",
+        lua.create_function(move |lua, manifest: Table| {
+            require_trusted_owner(lua)?;
+            let manifest = manifest_from_lua(lua, manifest)?;
+            let owner = module_owner(&manifest.id);
+            let requested = manifest.capabilities.clone();
+            s.module_registry
+                .borrow_mut()
+                .load(manifest, env!("CARGO_PKG_VERSION"))
+                .map_err(core_err)?;
+            declare_module_owner(lua, &owner, &requested)?;
+            Ok(owner)
+        })?,
+    )?;
+
+    let s = shared.clone();
+    table.set(
+        "activate",
+        lua.create_function(move |lua, (id, hooks): (String, Table)| {
+            require_trusted_owner(lua)?;
+            let (manifest, first_load) = {
+                let mut registry = s.module_registry.borrow_mut();
+                registry.activate(&id).map_err(core_err)?;
+                let first_load = registry.mark_loaded(&id).map_err(core_err)?;
+                let manifest = registry
+                    .manifest(&id)
+                    .cloned()
+                    .ok_or_else(|| runtime_error(format!("no module with id {id}")))?;
+                (manifest, first_load)
+            };
+            let owner = module_owner(&id);
+            require_declared_hooks(&hooks, &manifest)?;
+            let result = (|| -> Result<()> {
+                if first_load {
+                    call_module_hook(lua, &hooks, "on_load", &owner)?;
+                }
+                call_module_hook(lua, &hooks, "on_activate", &owner)?;
+                Ok(())
+            })();
+            if let Err(error) = result {
+                let _ = cleanup_module_owner(lua, &owner);
+                s.module_registry.borrow_mut().fail_activation(&id);
+                return Err(error);
+            }
+            Ok(true)
+        })?,
+    )?;
+
+    let s = shared.clone();
+    table.set(
+        "suspend",
+        lua.create_function(move |lua, (id, hooks): (String, Table)| {
+            require_trusted_owner(lua)?;
+            let manifest = {
+                let mut registry = s.module_registry.borrow_mut();
+                registry.suspend(&id).map_err(core_err)?;
+                registry
+                    .manifest(&id)
+                    .cloned()
+                    .ok_or_else(|| runtime_error(format!("no module with id {id}")))?
+            };
+            let owner = module_owner(&id);
+            require_declared_hooks(&hooks, &manifest)?;
+            let result = call_module_hook(lua, &hooks, "on_suspend", &owner);
+            let removed = cleanup_module_owner(lua, &owner)?;
+            if result.is_err() {
+                s.module_registry
+                    .borrow_mut()
+                    .resume(&id)
+                    .map_err(core_err)?;
+            }
+            result?;
+            Ok(removed)
+        })?,
+    )?;
+
+    let s = shared.clone();
+    table.set(
+        "resume",
+        lua.create_function(move |lua, (id, hooks): (String, Table)| {
+            require_trusted_owner(lua)?;
+            let manifest = {
+                let mut registry = s.module_registry.borrow_mut();
+                registry.resume(&id).map_err(core_err)?;
+                registry
+                    .manifest(&id)
+                    .cloned()
+                    .ok_or_else(|| runtime_error(format!("no module with id {id}")))?
+            };
+            require_declared_hooks(&hooks, &manifest)?;
+            call_module_hook(lua, &hooks, "on_resume", &module_owner(&id))?;
+            Ok(true)
+        })?,
+    )?;
+
+    let s = shared.clone();
+    table.set(
+        "unload",
+        lua.create_function(move |lua, (id, hooks): (String, Table)| {
+            require_trusted_owner(lua)?;
+            let manifest = s
+                .module_registry
+                .borrow()
+                .manifest(&id)
+                .cloned()
+                .ok_or_else(|| runtime_error(format!("no module with id {id}")))?;
+            require_declared_hooks(&hooks, &manifest)?;
+            let result = call_module_hook(lua, &hooks, "on_unload", &module_owner(&id));
+            let removed = cleanup_module_owner(lua, &module_owner(&id))?;
+            s.module_registry
+                .borrow_mut()
+                .unload(&id)
+                .map_err(core_err)?;
+            result?;
+            Ok(removed)
+        })?,
+    )?;
+
+    table.set(
+        "cleanup",
+        lua.create_function(move |lua, id: String| {
+            require_trusted_owner(lua)?;
+            cleanup_module_owner(lua, &module_owner(&id))
+        })?,
+    )?;
+
+    table.set(
+        "owner",
+        lua.create_function(|_, id: String| Ok(module_owner(&id)))?,
+    )?;
+
+    let s = shared.clone();
+    table.set(
+        "state",
+        lua.create_function(move |_, id: String| {
+            Ok(s.module_registry
+                .borrow()
+                .state(&id)
+                .map(ModuleState::as_str))
+        })?,
+    )?;
+
+    let s = shared.clone();
+    table.set(
+        "list",
+        lua.create_function(move |lua, ()| {
+            let result = lua.create_table()?;
+            for (index, info) in s.module_registry.borrow().list().into_iter().enumerate() {
+                let entry = lua.create_table()?;
+                entry.set("id", info.id.as_str())?;
+                entry.set("name", info.name.as_str())?;
+                entry.set("kind", info.kind.as_str())?;
+                entry.set("state", info.state.as_str())?;
+                entry.set("owner", module_owner(&info.id).as_str())?;
+                result.set(index + 1, entry)?;
+            }
+            Ok(result)
+        })?,
+    )?;
+
+    Ok(table)
+}
+
+fn manifest_string(value: Value, field: &str) -> Result<String> {
+    match value {
+        Value::String(value) => Ok(value.to_string_lossy().to_string()),
+        other => Err(runtime_error(format!(
+            "{field} must be a string, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn manifest_opt_string(table: &Table, field: &str) -> Result<Option<String>> {
+    match table.get::<Value>(field)? {
+        Value::Nil => Ok(None),
+        value => Ok(Some(manifest_string(value, field)?)),
+    }
+}
+
+fn manifest_bool(table: &Table, field: &str, default: bool) -> Result<bool> {
+    match table.get::<Value>(field)? {
+        Value::Nil => Ok(default),
+        Value::Boolean(value) => Ok(value),
+        other => Err(runtime_error(format!(
+            "{field} must be a boolean, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn manifest_string_list(value: Value, field: &str) -> Result<Vec<String>> {
+    match value {
+        Value::Nil => Ok(Vec::new()),
+        Value::Table(table) => {
+            let mut out = Vec::new();
+            for item in table.sequence_values::<Value>() {
+                out.push(manifest_string(item?, field)?);
+            }
+            Ok(out)
+        }
+        other => Err(runtime_error(format!(
+            "{field} must be a list of strings, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn manifest_check_keys(table: &Table, field: &str, allowed: &[&str]) -> Result<()> {
+    for pair in table.pairs::<String, Value>() {
+        let (key, _) = pair?;
+        if !allowed.contains(&key.as_str()) && !key.starts_with("x_") && !key.starts_with("x.") {
+            return Err(runtime_error(format!("{field}: unknown field {key}")));
+        }
+    }
+    Ok(())
+}
+
+/// Convert the manifest Lua table into the portable core contract. Unknown
+/// fields are rejected except under the `x` extension namespace.
+fn manifest_from_lua(_lua: &Lua, value: Table) -> Result<ModuleManifest> {
+    manifest_check_keys(
+        &value,
+        "manifest",
+        &[
+            "schema",
+            "module",
+            "api",
+            "dependencies",
+            "capabilities",
+            "compatibility",
+            "lifecycle",
+            "provides",
+            "x",
+        ],
+    )?;
+    let module: Table = value.get("module")?;
+    manifest_check_keys(
+        &module,
+        "module",
+        &[
+            "id",
+            "name",
+            "version",
+            "kind",
+            "entry",
+            "description",
+            "authors",
+            "license",
+            "homepage",
+            "repository",
+            "official",
+        ],
+    )?;
+
+    let id = manifest_string(module.get::<Value>("id")?, "module.id")?;
+    let name = manifest_string(module.get::<Value>("name")?, "module.name")?;
+    let version = manifest_string(module.get::<Value>("version")?, "module.version")?;
+    let kind = ModuleKind::parse(&manifest_string(
+        module.get::<Value>("kind")?,
+        "module.kind",
+    )?)
+    .map_err(core_err)?;
+    let entry = PathBuf::from(manifest_string(
+        module.get::<Value>("entry")?,
+        "module.entry",
+    )?);
+    let license = manifest_string(module.get::<Value>("license")?, "module.license")?;
+    let mut manifest = ModuleManifest::new(id, name, version, kind, entry, license);
+    manifest.schema = manifest_string(value.get::<Value>("schema")?, "schema")?;
+    manifest.description = manifest_opt_string(&module, "description")?;
+    manifest.authors = manifest_string_list(module.get::<Value>("authors")?, "module.authors")?;
+    manifest.homepage = manifest_opt_string(&module, "homepage")?;
+    manifest.repository = manifest_opt_string(&module, "repository")?;
+    manifest.official = manifest_bool(&module, "official", false)?;
+
+    if let Some(api) = value.get::<Option<Table>>("api")? {
+        manifest_check_keys(&api, "api", &["contract", "min_host", "max_host", "lua"])?;
+        if let Some(contract) = manifest_opt_string(&api, "contract")? {
+            manifest.api_contract = contract;
+        }
+        if let Some(min) = manifest_opt_string(&api, "min_host")? {
+            manifest.min_host = min;
+        }
+        if let Some(max) = manifest_opt_string(&api, "max_host")? {
+            manifest.max_host = max;
+        }
+        manifest.lua = manifest_opt_string(&api, "lua")?;
+    }
+
+    if let Some(dependencies) = value.get::<Option<Table>>("dependencies")? {
+        for pair in dependencies.pairs::<String, Value>() {
+            let (id, spec) = pair?;
+            let (version, optional, purpose) = match spec {
+                Value::String(version) => (
+                    manifest_string(Value::String(version), "version")?,
+                    false,
+                    None,
+                ),
+                Value::Table(table) => (
+                    manifest_string(table.get::<Value>("version")?, "dependencies.version")?,
+                    manifest_bool(&table, "optional", false)?,
+                    manifest_opt_string(&table, "purpose")?,
+                ),
+                other => {
+                    return Err(runtime_error(format!(
+                        "dependencies.{id} must be a string or table, got {}",
+                        other.type_name()
+                    )))
+                }
+            };
+            manifest.dependencies.push(arang_core::ModuleDependency {
+                id,
+                version,
+                optional,
+                purpose,
+            });
+        }
+    }
+
+    if let Some(capabilities) = value.get::<Option<Table>>("capabilities")? {
+        manifest_check_keys(&capabilities, "capabilities", &["requested", "scopes"])?;
+        manifest.capabilities = manifest_string_list(
+            capabilities.get::<Value>("requested")?,
+            "capabilities.requested",
+        )?;
+        if let Some(scopes) = capabilities.get::<Option<Table>>("scopes")? {
+            for pair in scopes.pairs::<String, Value>() {
+                let (name, paths) = pair?;
+                manifest
+                    .capability_scopes
+                    .insert(name, manifest_string_list(paths, "capabilities.scopes")?);
+            }
+        }
+    }
+
+    if let Some(compatibility) = value.get::<Option<Table>>("compatibility")? {
+        manifest_check_keys(
+            &compatibility,
+            "compatibility",
+            &["profiles", "platforms", "replaces", "conflicts"],
+        )?;
+        manifest.compatibility_profiles = manifest_string_list(
+            compatibility.get::<Value>("profiles")?,
+            "compatibility.profiles",
+        )?;
+        manifest.compatibility_platforms = manifest_string_list(
+            compatibility.get::<Value>("platforms")?,
+            "compatibility.platforms",
+        )?;
+        manifest.replaces = manifest_string_list(
+            compatibility.get::<Value>("replaces")?,
+            "compatibility.replaces",
+        )?;
+        manifest.conflicts = manifest_string_list(
+            compatibility.get::<Value>("conflicts")?,
+            "compatibility.conflicts",
+        )?;
+    }
+
+    if let Some(lifecycle) = value.get::<Option<Table>>("lifecycle")? {
+        manifest_check_keys(
+            &lifecycle,
+            "lifecycle",
+            &[
+                "on_load",
+                "on_activate",
+                "on_suspend",
+                "on_resume",
+                "on_unload",
+            ],
+        )?;
+        for pair in lifecycle.pairs::<String, Value>() {
+            let (hook, target) = pair?;
+            manifest.lifecycle.insert(
+                hook.clone(),
+                manifest_string(target, &format!("lifecycle.{hook}"))?,
+            );
+        }
+    }
+
+    if let Some(provides) = value.get::<Option<Table>>("provides")? {
+        manifest_check_keys(&provides, "provides", &["commands", "events"])?;
+        if let Some(commands) = provides.get::<Option<Table>>("commands")? {
+            for pair in commands.pairs::<String, Value>() {
+                let (id, spec) = pair?;
+                let mut command = ProvidedCommand::new(id);
+                if let Value::Table(table) = spec {
+                    command.args = manifest_string_list(
+                        table.get::<Value>("args")?,
+                        "provides.commands.args",
+                    )?;
+                    command.capability = manifest_opt_string(&table, "capability")?;
+                }
+                manifest.provides_commands.push(command);
+            }
+        }
+        if let Some(events) = provides.get::<Option<Table>>("events")? {
+            for pair in events.pairs::<String, Value>() {
+                let (name, spec) = pair?;
+                let mut event = ProvidedEvent::new(name);
+                if let Value::Table(table) = spec {
+                    event.args =
+                        manifest_string_list(table.get::<Value>("args")?, "provides.events.args")?;
+                }
+                manifest.provides_events.push(event);
+            }
+        }
+    }
+
+    Ok(manifest)
+}
+
+fn require_declared_hooks(hooks: &Table, manifest: &ModuleManifest) -> Result<()> {
+    for hook in manifest.lifecycle.keys() {
+        if hooks.get::<Option<Function>>(hook.as_str())?.is_none() {
+            return Err(runtime_error(format!(
+                "module {}: missing hook function {hook}",
+                manifest.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn call_module_hook(lua: &Lua, hooks: &Table, name: &str, owner: &str) -> Result<bool> {
+    let Some(function) = hooks.get::<Option<Function>>(name)? else {
+        return Ok(false);
+    };
+    let arang: Table = lua.globals().get("__arang")?;
+    let previous: Value = arang.get("current_owner")?;
+    arang.set("current_owner", owner.to_string())?;
+    let result = function.call::<()>(());
+    arang.set("current_owner", previous)?;
+    result.map(|()| true)
+}
+
+fn cleanup_module_owner(lua: &Lua, owner: &str) -> Result<u64> {
+    let arang: Table = lua.globals().get("__arang")?;
+    let clear: Function = arang.get("unsubscribe_all")?;
+    clear.call::<u64>(owner.to_string())
+}
+
+/// Declare a module owner as community and grant exactly the requested
+/// capabilities. Run under the core owner so the trusted-only `cap.declare`
+/// gate accepts it.
+fn declare_module_owner(lua: &Lua, owner: &str, requested: &[String]) -> Result<()> {
+    let arang: Table = lua.globals().get("__arang")?;
+    let previous: Value = arang.get("current_owner")?;
+    arang.set("current_owner", COMMAND_SOURCE_CORE)?;
+    let result = (|| -> Result<()> {
+        let global: Table = lua.globals().get("arang")?;
+        let cap: Table = global.get("cap")?;
+        let declare: Function = cap.get("declare")?;
+        let opts = lua.create_table()?;
+        opts.set("namespace", owner.to_string())?;
+        let list = lua.create_table()?;
+        for (index, name) in requested.iter().enumerate() {
+            list.set(index + 1, name.as_str())?;
+        }
+        opts.set("capabilities", list)?;
+        declare.call::<i64>((owner.to_string(), opts))?;
+        Ok(())
+    })();
+    arang.set("current_owner", previous)?;
+    result
 }
 
 fn active_id(shared: &Shared) -> u64 {

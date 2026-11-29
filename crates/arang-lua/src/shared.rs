@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arang_core::pal::{StdClock, StdFs};
-use arang_core::{CommandRegistry, Editor, EventBus, Keymaps};
+use arang_core::{CommandRegistry, Editor, EventBus, Keymaps, ModuleRegistry};
 
 pub struct Shared {
     pub editor: Rc<RefCell<Editor>>,
@@ -20,6 +20,9 @@ pub struct Shared {
     /// `__arang.commands`; this registry is authoritative for discovery,
     /// duplicate ids, argument validation, and capability authorization.
     pub command_registry: Rc<RefCell<CommandRegistry>>,
+    /// Manifest-backed module metadata and lifecycle state (Phase 4). Lua
+    /// callbacks stay in the host; this registry is authoritative for state.
+    pub module_registry: Rc<RefCell<ModuleRegistry>>,
     pub keymaps: Rc<RefCell<Keymaps>>,
     /// Last known terminal size, updated by the frontend.
     pub size: Cell<(u16, u16)>,
@@ -45,6 +48,7 @@ impl Shared {
             keymaps: Rc::new(RefCell::new(Keymaps::new())),
             event_bus: Rc::new(RefCell::new(EventBus::new())),
             command_registry: Rc::new(RefCell::new(CommandRegistry::new())),
+            module_registry: Rc::new(RefCell::new(ModuleRegistry::new())),
             size: Cell::new((80, 24)),
             log_path: RefCell::new(log_path),
             config_dir,

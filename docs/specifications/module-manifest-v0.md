@@ -1,6 +1,6 @@
 # Module Manifest v0 — interoperability specification
 
-**Status:** Phase 0 draft. This specification is not implemented and does not change any code, bindings, or dependencies.\
+**Status:** Phase 4 reference implementation available in `arang-core` + `arang-lua`; the TOML parser and package manager remain out of scope.\
 **Decision owner:** Arang Phase 0 (task A9). The capability section follows A3; the command/event section follows A6.\
 **Goal:** a manifest format usable by any loader implementation, without a mandatory package manager.
 
@@ -130,7 +130,7 @@ schema = "arang/module-manifest/v0"
 
 [module]
 id = "arang.syntax"
-name = "Syntax highlighting (referensi)"
+name = "Syntax highlighting (reference)"
 version = "0.1.0"
 kind = "component"
 entry = "syntax.lua"
@@ -226,3 +226,23 @@ Failure rule: if `on_activate` fails, the host must roll back (remove everything
 - **A6** (`docs/architecture/event-command-contract.md`): owner of typed command/event descriptors. `provides.commands` and `provides.events` here are metadata consumed by that contract.
 - **`docs/specifications/compatibility-policy.md`**: rules for when the host accepts or rejects this manifest, and the migration path when contracts change.
 - **PRD §8**: the specification is open to alternative implementations; official components = references, not a monopoly.
+
+## 9. Reference implementation (Phase 4)
+
+- `arang_core::module` owns the portable contract: `ModuleManifest`, validation,
+  `ModuleRegistry`, and the `loaded -> active -> suspended -> active -> unloaded`
+  state machine. It has no Lua, TOML, or filesystem dependency.
+- `arang.module` in the Lua API accepts a manifest table with the same keys as
+  this document. Unknown keys are rejected except inside `x`; the official
+  marker is the `official = true` field in `module`, supplied by a trusted host.
+- The host declares owner `module.<id>` as community and grants exactly the
+  requested capabilities. `event.emit:*` and `event.subscribe:*` grants match
+  every event in that namespace.
+- `on_load` runs once immediately before `on_activate`. Suspend removes owned
+  commands, string/typed hooks, and overlays; `on_resume` must reinstall them.
+  Failed activation cleans up and marks the module `unloaded`.
+- Known limits of this reference implementation: no TOML parser is installed so
+  callers pass a Lua table; keymaps and timers are not yet owner-tagged, so
+  modules must manage them explicitly; there is no dependency-injection graph,
+  only sequential load-order validation (cycles cannot load), and no package
+  manager, registry, or signature verification.

@@ -9,6 +9,14 @@ automatic release notes.
 Write descriptions in English. Use bullets that explain the impact on users
 rather than internal details only.
 
+## 0.1.19
+
+- Added the Phase 4 module contract in `arang-core`: portable manifest validation, a lifecycle state machine, dependency checks, and command-conflict negotiation.
+- Added the `arang.module` Lua API with trusted-only lifecycle calls, automatic owner declarations, requested capability grants, and owner-tagged cleanup on suspend/activate-failure/unload.
+- Added wildcard matching for `event.emit:*` and `event.subscribe:*` grants.
+- Documented the reference implementation and its current limits in `docs/specifications/module-manifest-v0.md` and `docs/API.md`.
+- Added core and Lua integration tests for manifest validation, lifecycle cleanup, rollback, and custom-event grants.
+
 ## 0.1.18
 
 - Completed the Phase 3 file workflow: `:saveas`, `:reload`, `:ls`, and `:qa` are available in the default runtime.

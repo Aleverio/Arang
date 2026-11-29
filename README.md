@@ -92,6 +92,15 @@ The default runtime exposes the usual editor commands through `:`:
 
 Run `:help` inside Arang for the key and command summary.
 
+## Developer ecosystem
+
+Extensions can be described with the interoperable `arang-module.toml` manifest
+(`docs/specifications/module-manifest-v0.md`). The host validates the manifest,
+grants only requested capabilities, and drives the lifecycle through
+`arang.module.load/activate/suspend/resume/unload`. Old `plugins/*.lua` files
+without a manifest keep loading through the legacy path. See `docs/API.md` for
+the `arang.module` API.
+
 ## Update
 
 Arang can update itself from GitHub Releases:

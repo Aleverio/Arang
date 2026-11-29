@@ -106,6 +106,31 @@ Keys are fed by the host during TUI input; Lua usually only binds them.
 - `remove(name)`
 - `list()`
 
+### `arang.module`
+
+Manifest-backed extension lifecycle (Phase 4). The manifest is a Lua table in
+the shape documented in `docs/specifications/module-manifest-v0.md`; the host
+validates it and stores state in the portable core registry. Mutating calls
+require a trusted owner (host/runtime); discovery calls are always available.
+
+- `schema` — the accepted manifest schema string.
+- `load(manifest)` -> owner string; validates the manifest, records the module
+  as `loaded`, declares the owner as community, and grants exactly the
+  requested capabilities.
+- `activate(id, hooks)`, `suspend(id, hooks)`, `resume(id, hooks)`, `unload(id, hooks)`
+  — drive the lifecycle. `hooks` is a table of functions keyed by hook name;
+  every hook declared in the manifest must be present. Activation runs
+  `on_load` once and then `on_activate` under owner `module.<id>`. A failed
+  activation rolls back and marks the module `unloaded`. Suspend and unload
+  remove commands, string/typed hooks, and overlays owned by the module.
+- `cleanup(id)` — remove all owner-tagged resources; returns the removal count.
+- `owner(id)`, `state(id)`, `list()` — read-only discovery. `list()` returns
+  `{ id, name, kind, state, owner }` entries.
+
+Hooks registered during `on_resume` must reinstall anything removed at suspend
+time. Keymaps and timers are not yet owner-tagged, so modules should bind
+keymaps from `on_activate`/`on_resume` and avoid long-lived background work.
+
 ### `arang.ui`
 
 - `statusline(fn|nil)` fn(ctx) -> string or segments.

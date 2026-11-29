@@ -11,6 +11,7 @@ pub mod editor;
 pub mod error;
 pub mod event;
 pub mod keymap;
+pub mod module;
 pub mod pal;
 pub mod style;
 pub mod transaction;
@@ -33,6 +34,11 @@ pub use event::{
     EVENT_MODE_CHANGED, EVENT_RECURSION_LIMIT,
 };
 pub use keymap::{Action, Keymaps, Outcome};
+pub use module::{
+    module_owner, ModuleDependency, ModuleInfo, ModuleKind, ModuleManifest, ModuleRegistry,
+    ModuleState, ProvidedCommand, ProvidedEvent, COMPATIBILITY_PLATFORMS, COMPATIBILITY_PROFILES,
+    KNOWN_CAPABILITIES, MODULE_API_CONTRACT_V0, MODULE_LUA_VERSION, MODULE_MANIFEST_SCHEMA,
+};
 pub use pal::{
     Clock, Fs, Input, KeyEvent, Resource, StdClock, StdFs, StdInput, StdResource, StdTerminal,
     Terminal,
