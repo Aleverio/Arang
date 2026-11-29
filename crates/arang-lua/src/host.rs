@@ -432,6 +432,11 @@ impl Host {
         self.shared.event_bus.borrow().list().len()
     }
 
+    /// Number of command descriptors currently recorded in the core registry.
+    pub fn command_descriptor_count(&self) -> usize {
+        self.shared.command_registry.borrow().list().len()
+    }
+
     /// Unload/suspend cleanup: remove string hooks + typed hooks + commands
     /// owned by `owner`. Returns the number of removed entries.
     pub fn unsubscribe_all(&self, owner: &str) -> anyhow::Result<u64> {

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arang_core::pal::{StdClock, StdFs};
-use arang_core::{Editor, EventBus, Keymaps};
+use arang_core::{CommandRegistry, Editor, EventBus, Keymaps};
 
 pub struct Shared {
     pub editor: Rc<RefCell<Editor>>,
@@ -16,6 +16,10 @@ pub struct Shared {
     /// in `__arang.typed_hooks`; this bus is the single source of truth for
     /// matching, lifecycle state, and ownership.
     pub event_bus: Rc<RefCell<EventBus>>,
+    /// Command metadata owned by the core. Lua functions stay in
+    /// `__arang.commands`; this registry is authoritative for discovery,
+    /// duplicate ids, argument validation, and capability authorization.
+    pub command_registry: Rc<RefCell<CommandRegistry>>,
     pub keymaps: Rc<RefCell<Keymaps>>,
     /// Last known terminal size, updated by the frontend.
     pub size: Cell<(u16, u16)>,
@@ -40,6 +44,7 @@ impl Shared {
             ))),
             keymaps: Rc::new(RefCell::new(Keymaps::new())),
             event_bus: Rc::new(RefCell::new(EventBus::new())),
+            command_registry: Rc::new(RefCell::new(CommandRegistry::new())),
             size: Cell::new((80, 24)),
             log_path: RefCell::new(log_path),
             config_dir,

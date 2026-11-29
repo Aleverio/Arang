@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use arang_core::command::{allows_for_owner, allows_requirement_for_owner, CapabilitySet};
+use arang_core::command::{allows_for_owner, CapabilitySet};
 use arang_core::{
     Action, Capability, CapabilityRequirement, CommandDescriptor, Cursor, MessageLevel,
     Value as CoreValue,
@@ -24,7 +24,7 @@ pub fn install(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
     arang.set("buffer", buffer_api(lua, shared)?)?;
     arang.set("fs", fs_api(lua)?)?;
     arang.set("key", key_api(lua, shared)?)?;
-    arang.set("cmd", cmd_api(lua)?)?;
+    arang.set("cmd", cmd_api(lua, shared)?)?;
     arang.set("ui", ui_api(lua, shared)?)?;
     arang.set("log", log_api(lua, shared)?)?;
     arang.set("cap", cap_api(lua)?)?;
@@ -36,6 +36,7 @@ pub fn install(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
     // Lua ids to core subscription ids and delegates matching/state/owner
     // decisions to `arang_core::EventBus` on `Shared`.
     install_event_bridge(lua, shared)?;
+    install_command_bridge(lua, shared)?;
     let bridge: Table = lua.globals().get("__arang_bridge")?;
     let bus_api = lua.create_table()?;
     for name in ["list", "matching", "suspend", "resume"] {
@@ -379,6 +380,77 @@ fn representative_event(name: &str) -> Option<arang_core::Event> {
     }
 }
 
+// -------------------------------------------------------- command bridge
+
+/// Rust side of the command-descriptor bridge.
+///
+/// Lua keeps the callable functions in `__arang.commands`; the core
+/// `CommandRegistry` owns descriptors, duplicate detection, argument schemas,
+/// and capability requirements. Lua helpers delegate registry mutations here.
+fn install_command_bridge(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
+    let bridge = lua.create_table()?;
+
+    bridge.set("register", {
+        let shared = shared.clone();
+        lua.create_function(
+            move |lua, (name, meta, owner): (String, Option<Table>, String)| {
+                let mut descriptor = command_descriptor_from_opts(lua, &name, meta)?;
+                let source = if name.starts_with("arang.")
+                    && arang_core::command::is_trusted_owner(&owner)
+                {
+                    arang_core::COMMAND_SOURCE_CORE.to_string()
+                } else {
+                    owner.clone()
+                };
+                descriptor.source = source.clone();
+
+                let mut registry = shared.command_registry.borrow_mut();
+                if arang_core::command::is_namespaced_command_id(&name) {
+                    registry.register(descriptor).map_err(core_err)?;
+                } else {
+                    registry.register_synthetic(descriptor).map_err(core_err)?;
+                }
+                Ok(source)
+            },
+        )?
+    })?;
+
+    bridge.set("remove", {
+        let shared = shared.clone();
+        lua.create_function(move |_, name: String| {
+            Ok(shared.command_registry.borrow_mut().remove(&name))
+        })?
+    })?;
+
+    bridge.set("get", {
+        let shared = shared.clone();
+        lua.create_function(move |lua, name: String| {
+            let registry = shared.command_registry.borrow();
+            match registry.get(&name) {
+                Some(descriptor) => Ok(Some(descriptor_to_lua(lua, descriptor)?)),
+                None => Ok(None),
+            }
+        })?
+    })?;
+
+    bridge.set("list", {
+        let shared = shared.clone();
+        lua.create_function(move |lua, ()| {
+            let rows = shared
+                .command_registry
+                .borrow()
+                .list()
+                .iter()
+                .map(|descriptor| descriptor_to_lua(lua, descriptor))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(rows)
+        })?
+    })?;
+
+    lua.globals().set("__arang_cmd_bridge", bridge)?;
+    Ok(())
+}
+
 // --------------------------------------------------------------------- utils
 
 fn emit(lua: &Lua, event: &str, args: Vec<Value>) -> Result<()> {
@@ -460,19 +532,6 @@ fn require_capability(lua: &Lua, cap: Capability) -> Result<()> {
         "capability denied: {} for owner {}",
         cap.name(),
         owner
-    )))
-}
-
-fn require_capability_requirement(lua: &Lua, requirement: &CapabilityRequirement) -> Result<()> {
-    let owner = current_owner(lua)?;
-    let grants = capability_set_for_owner(lua, &owner)?;
-    if owner_is_trusted(lua, &owner)? || allows_requirement_for_owner(&owner, &grants, requirement)
-    {
-        return Ok(());
-    }
-    Err(runtime_error(format!(
-        "capability requirement denied ({:?}) for owner {}",
-        requirement, owner
     )))
 }
 
@@ -1603,7 +1662,7 @@ fn key_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
 
 // ----------------------------------------------------------------------- cmd
 
-fn cmd_api(lua: &Lua) -> Result<Table> {
+fn cmd_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
     let table = lua.create_table()?;
 
     table.set(
@@ -1621,27 +1680,44 @@ fn cmd_api(lua: &Lua) -> Result<Table> {
         )?,
     )?;
 
-    table.set(
-        "run",
-        lua.create_function(|lua, (name, args): (String, Variadic<Value>)| {
-            let arang: Table = lua.globals().get("__arang")?;
-            let meta_table: Table = arang.get("command_meta")?;
-            let meta: Option<Table> = meta_table.get(name.clone())?;
-            if let Some(meta) = meta {
-                let value = meta.get::<Value>("capability")?;
-                if !matches!(value, Value::Nil) {
-                    let requirement = capability_requirement_from_value(value)?;
-                    require_capability_requirement(lua, &requirement)?;
+    table.set("run", {
+        let shared = shared.clone();
+        lua.create_function(move |lua, (name, args): (String, Variadic<Value>)| {
+            let values: Vec<Value> = args.into_iter().collect();
+            let core_args = values
+                .iter()
+                .cloned()
+                .map(core_value)
+                .collect::<Result<Vec<CoreValue>>>()?;
+
+            // The core registry is authoritative for schemas and
+            // capability requirements. Empty schemas skip validation so
+            // legacy commands with extra arguments keep working.
+            {
+                let registry = shared.command_registry.borrow();
+                if let Some(descriptor) = registry.get(&name) {
+                    if !descriptor.args_schema.args.is_empty() {
+                        registry
+                            .validate_args(&name, &core_args)
+                            .map_err(core_err)?;
+                    }
+                    let owner = current_owner(lua)?;
+                    let grants = capability_set_for_owner(lua, &owner)?;
+                    registry
+                        .authorize(&name, &owner, &grants)
+                        .map_err(core_err)?;
                 }
             }
+
+            let arang: Table = lua.globals().get("__arang")?;
             let dispatch: Function = arang.get("dispatch")?;
             let table = lua.create_table()?;
-            for (index, value) in args.into_iter().enumerate() {
+            for (index, value) in values.into_iter().enumerate() {
                 table.set(index + 1, value)?;
             }
             dispatch.call::<bool>((name, table))
-        })?,
-    )?;
+        })?
+    })?;
 
     table.set(
         "exists",
@@ -1686,39 +1762,18 @@ fn cmd_api(lua: &Lua) -> Result<Table> {
     table.set(
         "describe",
         lua.create_function(|lua, name: String| {
-            let arang: Table = lua.globals().get("__arang")?;
-            let commands: Table = arang.get("commands")?;
-            if !matches!(commands.get::<Value>(name.clone())?, Value::Function(_)) {
-                return Ok(Value::Nil);
-            }
-            let meta_table: Table = arang.get("command_meta")?;
-            let meta: Option<Table> = meta_table.get(name.clone())?;
-            let descriptor = command_descriptor_from_opts(lua, &name, meta)?;
-            Ok(Value::Table(descriptor_to_lua(lua, &descriptor)?))
+            let bridge: Table = lua.globals().get("__arang_cmd_bridge")?;
+            let get: Function = bridge.get("get")?;
+            get.call::<Option<Table>>(name)
         })?,
     )?;
 
     table.set(
         "list_descriptors",
         lua.create_function(|lua, ()| {
-            let arang: Table = lua.globals().get("__arang")?;
-            let commands: Table = arang.get("commands")?;
-            let meta_table: Table = arang.get("command_meta")?;
-            let list = lua.create_table()?;
-            let mut names = Vec::new();
-            for pair in commands.pairs::<String, Value>() {
-                let (name, value) = pair?;
-                if matches!(value, Value::Function(_)) {
-                    names.push(name);
-                }
-            }
-            names.sort();
-            for (index, name) in names.into_iter().enumerate() {
-                let meta: Option<Table> = meta_table.get(name.clone())?;
-                let descriptor = command_descriptor_from_opts(lua, &name, meta)?;
-                list.set(index + 1, descriptor_to_lua(lua, &descriptor)?)?;
-            }
-            Ok(list)
+            let bridge: Table = lua.globals().get("__arang_cmd_bridge")?;
+            let list: Function = bridge.get("list")?;
+            list.call::<Vec<Table>>(())
         })?,
     )?;
 

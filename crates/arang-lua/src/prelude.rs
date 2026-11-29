@@ -182,19 +182,24 @@ function __arang.emit_typed(event, payload, origin)
   __arang.emit_depth = __arang.emit_depth - 1
 end
 
--- command discovery metadata (owner tracked via meta.source)
+-- command discovery metadata. The core CommandRegistry is authoritative for
+-- descriptors, duplicates, args, and capabilities; Lua only holds callables.
 function __arang.register_command(name, fn, meta, owner)
-  __arang.commands[name] = fn
-  local source = __arang.owner_or_default(owner)
+  local resolved_owner = __arang.owner_or_default(owner)
   local m = meta or {}
-  m.source = source
+  m.source = resolved_owner
   if m.title == nil then m.title = name end
   if m.id == nil then m.id = name end
+  local ok, source = pcall(__arang_cmd_bridge.register, name, m, resolved_owner)
+  if not ok then error(source, 0) end
+  m.source = source
+  __arang.commands[name] = fn
   __arang.command_meta[name] = m
   return name
 end
 
 function __arang.remove_command(name)
+  pcall(__arang_cmd_bridge.remove, name)
   __arang.commands[name] = nil
   __arang.command_meta[name] = nil
 end
@@ -205,6 +210,7 @@ function __arang.remove_commands_by_owner(owner)
     local meta = __arang.command_meta[name]
     local source = meta and meta.source or nil
     if source == owner then
+      pcall(__arang_cmd_bridge.remove, name)
       __arang.commands[name] = nil
       __arang.command_meta[name] = nil
       removed = removed + 1
