@@ -94,6 +94,63 @@ fn coalescing_respects_tick_window_newlines_and_explicit_break() {
 }
 
 #[test]
+fn coalescing_typing_forward_redo_correctly() {
+    // Tests that coalescing typing forward operations correctly builds the full text for redo.
+    let mut buf = Buffer::new(10);
+    buf.insert_text("a", 100);
+    buf.insert_text("b", 150);
+    buf.insert_text("c", 200);
+    assert_eq!(buf.text(), "abc");
+    assert_eq!(buf.history().undo_len(), 1);
+
+    assert!(buf.undo());
+    assert_eq!(buf.text(), "");
+    assert!(buf.redo());
+    assert_eq!(buf.text(), "abc");
+}
+
+#[test]
+fn coalescing_backspace_redo_correctly() {
+    let mut buf = Buffer::new(10);
+    buf.insert_text("abc", 0);
+    buf.delete_range(Cursor::new(0, 2), Cursor::new(0, 3), 100); // Del 'c'
+    buf.delete_range(Cursor::new(0, 1), Cursor::new(0, 2), 150); // Del 'b'
+    buf.delete_range(Cursor::new(0, 0), Cursor::new(0, 1), 200); // Del 'a'
+    assert_eq!(buf.text(), "");
+    assert!(buf.undo()); // Undo all deletes
+    assert_eq!(buf.text(), "abc");
+    assert!(buf.redo()); // Redo all deletes
+    assert_eq!(buf.text(), "");
+}
+
+#[test]
+fn coalescing_delete_key_redo_correctly() {
+    let mut buf = Buffer::new(10);
+    buf.insert_text("abc", 0);
+    buf.delete_range(Cursor::new(0, 0), Cursor::new(0, 1), 100); // Del 'a'
+    buf.delete_range(Cursor::new(0, 0), Cursor::new(0, 1), 150); // Del 'b'
+    buf.delete_range(Cursor::new(0, 0), Cursor::new(0, 1), 200); // Del 'c'
+    assert_eq!(buf.text(), "");
+    assert!(buf.undo());
+    assert_eq!(buf.text(), "abc");
+    assert!(buf.redo());
+    assert_eq!(buf.text(), "");
+}
+
+#[test]
+fn coalescing_unicode_redo_correctly() {
+    let mut buf = Buffer::new(10);
+    buf.insert_text("a🦀b", 0);
+    buf.delete_range(Cursor::new(0, 3), Cursor::new(0, 4), 100); // Del 'b'
+    buf.delete_range(Cursor::new(0, 1), Cursor::new(0, 3), 150); // Del '🦀'
+    assert_eq!(buf.text(), "a");
+    assert!(buf.undo());
+    assert_eq!(buf.text(), "a🦀b");
+    assert!(buf.redo());
+    assert_eq!(buf.text(), "a");
+}
+
+#[test]
 fn transaction_commit_abort_and_drop_rollback() {
     // 1. Committed transaction groups multiple edits into one undo/redo step
     let mut buf = Buffer::from_text(1, "tx.txt", "alpha\nbeta\ngamma");

@@ -143,7 +143,7 @@ impl History {
             if let Some(last) = self.undo.back_mut() {
                 // Merge: keep last's inverse/cursor_before/modified_before, take new forward/cursor_after.
                 if let (Some(last_op), Some(new_op)) = (last.ops.first_mut(), commit.ops.pop()) {
-                    last_op.forward = new_op.forward;
+                    last_op.forward = merge_typing_forward(&last_op.forward, &new_op.forward);
                     last_op.inverse = merge_typing_inverse(&last_op.inverse, &new_op.inverse);
                     last_op.cursor_after = new_op.cursor_after;
                     last.cursor_after = commit.cursor_after;
@@ -246,6 +246,51 @@ fn merge_typing_inverse(old_inverse: &Operation, new_inverse: &Operation) -> Ope
             }
         }
         _ => new_inverse.clone(),
+    }
+}
+
+fn merge_typing_forward(old_forward: &Operation, new_forward: &Operation) -> Operation {
+    match (old_forward, new_forward) {
+        // Insert grow (forward)
+        (Operation::Insert { at: a1, text: t1 }, Operation::Insert { at: a2, text: t2 })
+            if a1.saturating_add(t1.chars().count()) == *a2 =>
+        {
+            let mut s = String::with_capacity(t1.len() + t2.len());
+            s.push_str(t1);
+            s.push_str(t2);
+            Operation::Insert {
+                at: *a1,
+                text: Arc::from(s),
+            }
+        }
+        // Delete same-offset
+        (Operation::Delete { at: a1, len: l1 }, Operation::Delete { at: a2, len: l2 })
+            if *a1 == *a2 =>
+        {
+            Operation::Delete {
+                at: *a1,
+                len: *l1 + *l2,
+            }
+        }
+        // Delete forward
+        (Operation::Delete { at: a1, len: l1 }, Operation::Delete { at: a2, len: l2 })
+            if a1.saturating_add(*l1) == *a2 =>
+        {
+            Operation::Delete {
+                at: *a1,
+                len: l1.saturating_add(*l2),
+            }
+        }
+        // Delete backward/backspace
+        (Operation::Delete { at: a1, len: l1 }, Operation::Delete { at: a2, len: l2 })
+            if a2.saturating_add(*l2) == *a1 =>
+        {
+            Operation::Delete {
+                at: *a2,
+                len: l1.saturating_add(*l2),
+            }
+        }
+        _ => new_forward.clone(),
     }
 }
 
