@@ -3,7 +3,10 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use arang_core::{Action, Cursor, MessageLevel, Value as CoreValue};
+use arang_core::{
+    Action, Capability, CapabilityRequirement, CommandDescriptor, Cursor, MessageLevel,
+    Value as CoreValue,
+};
 use mlua::{Function, Lua, Result, Table, Value, Variadic};
 
 use crate::convert::{
@@ -44,6 +47,90 @@ pub fn install(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
         "emit",
         lua.create_function(|lua, (event, args): (String, Variadic<Value>)| {
             emit(lua, &event, args.into_iter().collect())
+        })?,
+    )?;
+
+    // ---- additive typed-event + ownership API (A6 / P1D; old API unchanged)
+
+    // `arang.on_owned(event, fn, owner)` — string event with recorded owner.
+    arang.set(
+        "on_owned",
+        lua.create_function(
+            |lua, (event, f, owner): (String, Function, Option<String>)| {
+                let arang: Table = lua.globals().get("__arang")?;
+                let add: Function = arang.get("add_hook")?;
+                let owner = match owner {
+                    Some(owner) => Value::String(lua.create_string(owner)?),
+                    None => Value::Nil,
+                };
+                add.call::<i64>((event, f, owner))
+            },
+        )?,
+    )?;
+
+    // `arang.unsubscribe(id)` — alias of `arang.off(id)`.
+    arang.set(
+        "unsubscribe",
+        lua.create_function(|lua, id: i64| {
+            let arang: Table = lua.globals().get("__arang")?;
+            let remove: Function = arang.get("remove_hook")?;
+            remove.call::<()>(id)
+        })?,
+    )?;
+
+    // `arang.unsubscribe_all(owner)` — remove hooks + commands owned by `owner`.
+    arang.set(
+        "unsubscribe_all",
+        lua.create_function(|lua, owner: String| {
+            let arang: Table = lua.globals().get("__arang")?;
+            let clear: Function = arang.get("unsubscribe_all")?;
+            clear.call::<u64>(owner)
+        })?,
+    )?;
+
+    // `arang.on_typed(event, fn, opts?)` — typed core-event subscription.
+    // `event` = canonical name ("buffer:change", ...) or "*"; handler receives
+    // a typed event table. `opts.owner` records the subscription owner.
+    arang.set(
+        "on_typed",
+        lua.create_function(
+            |lua, (event, f, opts): (Option<String>, Function, Option<Table>)| {
+                let arang: Table = lua.globals().get("__arang")?;
+                let add: Function = arang.get("add_typed_hook")?;
+                let owner = match &opts {
+                    Some(opts) => match opts.get::<Option<String>>("owner")? {
+                        Some(owner) => Value::String(lua.create_string(owner)?),
+                        None => Value::Nil,
+                    },
+                    None => Value::Nil,
+                };
+                let event = event.unwrap_or_else(|| "*".to_string());
+                add.call::<i64>((event, f, owner))
+            },
+        )?,
+    )?;
+
+    // `arang.off_typed(id)` — remove a typed subscription.
+    arang.set(
+        "off_typed",
+        lua.create_function(|lua, id: i64| {
+            let arang: Table = lua.globals().get("__arang")?;
+            let remove: Function = arang.get("remove_typed_hook")?;
+            remove.call::<()>(id)
+        })?,
+    )?;
+
+    // `arang.emit_custom(name, ...)` — namespaced custom event on the typed
+    // channel; core event names / `arang.*` namespace are rejected.
+    arang.set(
+        "emit_custom",
+        lua.create_function(|lua, (name, args): (String, Variadic<Value>)| {
+            let payload = args
+                .into_iter()
+                .map(core_value)
+                .collect::<Result<Vec<CoreValue>>>()?;
+            let event = arang_core::Event::custom(name, payload).map_err(core_err)?;
+            emit_event_typed(lua, &event)
         })?,
     )?;
 
@@ -289,6 +376,7 @@ fn buffer_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
             }
             drop(opts);
             emit(lua, "buffer:open", vec![Value::Integer(id as i64)])?;
+            emit_event_typed(lua, &arang_core::Event::BufferOpened { id })?;
             Ok(id as i64)
         })?,
     )?;
@@ -303,6 +391,7 @@ fn buffer_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
                 .open_or_create_path(&path)
                 .map_err(core_err)?;
             emit(lua, "buffer:open", vec![Value::Integer(id as i64)])?;
+            emit_event_typed(lua, &arang_core::Event::BufferOpened { id })?;
             Ok(id as i64)
         })?,
     )?;
@@ -350,6 +439,7 @@ fn buffer_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
                 .close_buffer(id, force.unwrap_or(false));
             if closed {
                 emit(lua, "buffer:close", vec![Value::Integer(id as i64)])?;
+                emit_event_typed(lua, &arang_core::Event::BufferClosed { id })?;
             }
             Ok(closed)
         })?,
@@ -1032,12 +1122,16 @@ fn cmd_api(lua: &Lua) -> Result<Table> {
 
     table.set(
         "register",
-        lua.create_function(|lua, (name, function): (String, Function)| {
-            let arang: Table = lua.globals().get("__arang")?;
-            let commands: Table = arang.get("commands")?;
-            commands.set(name, function)?;
-            Ok(true)
-        })?,
+        lua.create_function(
+            |lua, (name, function, opts): (String, Function, Option<Table>)| {
+                let arang: Table = lua.globals().get("__arang")?;
+                let register: Function = arang.get("register_command")?;
+                let descriptor = command_descriptor_from_opts(lua, &name, opts)?;
+                let meta = descriptor_to_lua(lua, &descriptor)?;
+                register.call::<()>((name, function, meta, Value::Nil))?;
+                Ok(true)
+            },
+        )?,
     )?;
 
     table.set(
@@ -1066,8 +1160,8 @@ fn cmd_api(lua: &Lua) -> Result<Table> {
         "remove",
         lua.create_function(|lua, name: String| {
             let arang: Table = lua.globals().get("__arang")?;
-            let commands: Table = arang.get("commands")?;
-            commands.set(name, Value::Nil)?;
+            let remove: Function = arang.get("remove_command")?;
+            remove.call::<()>(name)?;
             Ok(())
         })?,
     )?;
@@ -1088,6 +1182,45 @@ fn cmd_api(lua: &Lua) -> Result<Table> {
             names.sort();
             for (index, name) in names.into_iter().enumerate() {
                 list.set(index + 1, name)?;
+            }
+            Ok(list)
+        })?,
+    )?;
+
+    table.set(
+        "describe",
+        lua.create_function(|lua, name: String| {
+            let arang: Table = lua.globals().get("__arang")?;
+            let commands: Table = arang.get("commands")?;
+            if !matches!(commands.get::<Value>(name.clone())?, Value::Function(_)) {
+                return Ok(Value::Nil);
+            }
+            let meta_table: Table = arang.get("command_meta")?;
+            let meta: Option<Table> = meta_table.get(name.clone())?;
+            let descriptor = command_descriptor_from_opts(lua, &name, meta)?;
+            Ok(Value::Table(descriptor_to_lua(lua, &descriptor)?))
+        })?,
+    )?;
+
+    table.set(
+        "list_descriptors",
+        lua.create_function(|lua, ()| {
+            let arang: Table = lua.globals().get("__arang")?;
+            let commands: Table = arang.get("commands")?;
+            let meta_table: Table = arang.get("command_meta")?;
+            let list = lua.create_table()?;
+            let mut names = Vec::new();
+            for pair in commands.pairs::<String, Value>() {
+                let (name, value) = pair?;
+                if matches!(value, Value::Function(_)) {
+                    names.push(name);
+                }
+            }
+            names.sort();
+            for (index, name) in names.into_iter().enumerate() {
+                let meta: Option<Table> = meta_table.get(name.clone())?;
+                let descriptor = command_descriptor_from_opts(lua, &name, meta)?;
+                list.set(index + 1, descriptor_to_lua(lua, &descriptor)?)?;
             }
             Ok(list)
         })?,
@@ -1281,4 +1414,313 @@ fn _unused(value: Value) -> Result<()> {
     let _ = spans(Value::Nil);
     let _: Option<CoreValue> = None;
     Ok(())
+}
+
+// ------------------------------------------------------- command descriptor
+
+fn string_list(table: &Table, key: &str) -> Result<Vec<String>> {
+    match table.get::<Value>(key)? {
+        Value::Nil => Ok(Vec::new()),
+        Value::Table(list) => {
+            let mut out = Vec::new();
+            for item in list.sequence_values::<Value>() {
+                out.push(expect_string(item?, key)?);
+            }
+            Ok(out)
+        }
+        other => Err(runtime_error(format!(
+            "{key} must be a list of strings, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn capability_from_value(value: Value) -> Result<Capability> {
+    match value {
+        Value::String(name) => Capability::parse(&name.to_string_lossy()).map_err(core_err),
+        other => Err(runtime_error(format!(
+            "capability name must be a string, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn capability_list_from_value(value: Value) -> Result<Vec<Capability>> {
+    match value {
+        Value::Nil => Ok(Vec::new()),
+        Value::String(_) => Ok(vec![capability_from_value(value)?]),
+        Value::Table(list) => {
+            let mut out = Vec::new();
+            for item in list.sequence_values::<Value>() {
+                out.push(capability_from_value(item?)?);
+            }
+            Ok(out)
+        }
+        other => Err(runtime_error(format!(
+            "capabilities must be a list of strings, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+/// Capability requirement from Lua:
+/// nil -> none; "cap" -> all[cap]; {..caps} -> all; {mode=,capabilities=}.
+fn capability_requirement_from_value(value: Value) -> Result<CapabilityRequirement> {
+    match value {
+        Value::Nil => Ok(CapabilityRequirement::None),
+        Value::String(_) => Ok(CapabilityRequirement::All(vec![capability_from_value(
+            value,
+        )?])),
+        Value::Table(table) => {
+            let mode = table.get::<Option<String>>("mode")?.unwrap_or_default();
+            // array form: { "cap", ... }
+            let seq_len = table.raw_len();
+            if seq_len > 0 {
+                let caps = capability_list_from_value(Value::Table(table.clone()))?;
+                return Ok(CapabilityRequirement::All(caps));
+            }
+            let caps = match table.get::<Value>("capabilities")? {
+                Value::Nil => capability_list_from_value(Value::Table(table.clone()))?,
+                value => capability_list_from_value(value)?,
+            };
+            Ok(match mode.as_str() {
+                "any" => CapabilityRequirement::Any(caps),
+                "all" => CapabilityRequirement::All(caps),
+                "none" => CapabilityRequirement::None,
+                "" => CapabilityRequirement::All(caps),
+                other => {
+                    return Err(runtime_error(format!(
+                        "unknown capability mode '{other}' (any|all|none)"
+                    )))
+                }
+            })
+        }
+        other => Err(runtime_error(format!(
+            "capability must be a name or table, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn capability_requirement_to_lua(lua: &Lua, req: &CapabilityRequirement) -> Result<Table> {
+    let table = lua.create_table()?;
+    table.set("mode", req.mode())?;
+    let caps = lua.create_table()?;
+    for (index, cap) in req.capabilities().iter().enumerate() {
+        caps.set(index + 1, cap.name())?;
+    }
+    table.set("capabilities", caps)?;
+    Ok(table)
+}
+
+fn arg_spec_from_value(value: Value) -> Result<arang_core::ArgSpec> {
+    let table = match value {
+        Value::Table(table) => table,
+        other => {
+            return Err(runtime_error(format!(
+                "args_schema entries must be tables, got {}",
+                other.type_name()
+            )))
+        }
+    };
+    let name = table
+        .get::<Option<String>>("name")?
+        .ok_or_else(|| runtime_error("arg spec requires 'name'"))?;
+    let type_name = table
+        .get::<Option<String>>("type")?
+        .or(table.get::<Option<String>>("arg_type")?)
+        .unwrap_or_else(|| "value".to_string());
+    let arg_type = arang_core::ArgType::parse(&type_name).map_err(core_err)?;
+    let required = table.get::<Option<bool>>("required")?.unwrap_or(true);
+    let default = match table.get::<Value>("default")? {
+        Value::Nil => None,
+        value => Some(core_value(value)?),
+    };
+    let description = table.get::<Option<String>>("description")?;
+    let enum_values = match table.get::<Value>("enum_values")? {
+        Value::Nil => None,
+        Value::Table(list) => {
+            let mut out = Vec::new();
+            for item in list.sequence_values::<Value>() {
+                out.push(core_value(item?)?);
+            }
+            Some(out)
+        }
+        other => {
+            return Err(runtime_error(format!(
+                "enum_values must be a list, got {}",
+                other.type_name()
+            )))
+        }
+    };
+    Ok(arang_core::ArgSpec {
+        name,
+        arg_type,
+        required,
+        default,
+        description,
+        enum_values,
+    })
+}
+
+fn arg_schema_from_value(value: Value) -> Result<arang_core::ArgSchema> {
+    match value {
+        Value::Nil => Ok(arang_core::ArgSchema::new()),
+        Value::Table(list) => {
+            let mut args = Vec::new();
+            for item in list.sequence_values::<Value>() {
+                args.push(arg_spec_from_value(item?)?);
+            }
+            Ok(arang_core::ArgSchema::from(args))
+        }
+        other => Err(runtime_error(format!(
+            "args_schema must be a list, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn command_descriptor_from_opts(
+    _lua: &Lua,
+    name: &str,
+    opts: Option<Table>,
+) -> Result<CommandDescriptor> {
+    let mut descriptor = CommandDescriptor::synthetic(name, "__lua");
+    descriptor.hidden = false;
+    let Some(opts) = opts else {
+        return Ok(descriptor);
+    };
+    if let Some(title) = opts.get::<Option<String>>("title")? {
+        descriptor.title = title;
+    }
+    descriptor.description = opts.get::<Option<String>>("description")?;
+    descriptor.category = opts.get::<Option<String>>("category")?;
+    descriptor.aliases = string_list(&opts, "aliases")?;
+    descriptor.keywords = string_list(&opts, "keywords")?;
+    if !matches!(opts.get::<Value>("args_schema")?, Value::Nil) {
+        descriptor.args_schema = arg_schema_from_value(opts.get::<Value>("args_schema")?)?;
+    }
+    // also accept `args` alias
+    if !matches!(opts.get::<Value>("args")?, Value::Nil) {
+        descriptor.args_schema = arg_schema_from_value(opts.get::<Value>("args")?)?;
+    }
+    descriptor.capability = capability_requirement_from_value(opts.get::<Value>("capability")?)?;
+    descriptor.when = opts.get::<Option<String>>("when")?;
+    descriptor.hidden = opts.get::<Option<bool>>("hidden")?.unwrap_or(false);
+    if let Some(source) = opts.get::<Option<String>>("source")? {
+        descriptor.source = source;
+    }
+    Ok(descriptor)
+}
+
+fn arg_spec_to_lua(lua: &Lua, spec: &arang_core::ArgSpec) -> Result<Table> {
+    let table = lua.create_table()?;
+    table.set("name", spec.name.clone())?;
+    table.set("type", spec.arg_type.name())?;
+    table.set("required", spec.required)?;
+    if let Some(default) = &spec.default {
+        table.set("default", to_lua(lua, default)?)?;
+    }
+    if let Some(description) = &spec.description {
+        table.set("description", description.clone())?;
+    }
+    if let Some(enum_values) = &spec.enum_values {
+        let values = lua.create_table()?;
+        for (index, value) in enum_values.iter().enumerate() {
+            values.set(index + 1, to_lua(lua, value)?)?;
+        }
+        table.set("enum_values", values)?;
+    }
+    Ok(table)
+}
+
+/// Convert a core [`CommandDescriptor`] into a normalized Lua table.
+pub(crate) fn descriptor_to_lua(lua: &Lua, descriptor: &CommandDescriptor) -> Result<Table> {
+    let table = lua.create_table()?;
+    table.set("id", descriptor.id.clone())?;
+    table.set("title", descriptor.title.clone())?;
+    if let Some(description) = &descriptor.description {
+        table.set("description", description.clone())?;
+    }
+    if let Some(category) = &descriptor.category {
+        table.set("category", category.clone())?;
+    }
+    let aliases = lua.create_table()?;
+    for (index, alias) in descriptor.aliases.iter().enumerate() {
+        aliases.set(index + 1, alias.clone())?;
+    }
+    table.set("aliases", aliases)?;
+    let keywords = lua.create_table()?;
+    for (index, keyword) in descriptor.keywords.iter().enumerate() {
+        keywords.set(index + 1, keyword.clone())?;
+    }
+    table.set("keywords", keywords)?;
+    let args_schema = lua.create_table()?;
+    for (index, spec) in descriptor.args_schema.args.iter().enumerate() {
+        args_schema.set(index + 1, arg_spec_to_lua(lua, spec)?)?;
+    }
+    table.set("args_schema", args_schema)?;
+    table.set(
+        "capability",
+        capability_requirement_to_lua(lua, &descriptor.capability)?,
+    )?;
+    if let Some(when) = &descriptor.when {
+        table.set("when", when.clone())?;
+    }
+    table.set("source", descriptor.source.clone())?;
+    table.set("hidden", descriptor.hidden)?;
+    Ok(table)
+}
+
+// --------------------------------------------------------- typed event bridge
+
+/// Convert a typed core [`arang_core::Event`] into a normalized Lua table.
+pub(crate) fn event_to_lua(lua: &Lua, event: &arang_core::Event) -> Result<Table> {
+    let table = lua.create_table()?;
+    table.set("name", event.canonical_name())?;
+    table.set("event", event.canonical_name())?;
+    match event {
+        arang_core::Event::BufferChanged { id, version } => {
+            table.set("id", *id as i64)?;
+            table.set("version", *version as i64)?;
+        }
+        arang_core::Event::CursorMoved { id } => {
+            table.set("id", *id as i64)?;
+        }
+        arang_core::Event::BufferOpened { id } => {
+            table.set("id", *id as i64)?;
+        }
+        arang_core::Event::BufferClosed { id } => {
+            table.set("id", *id as i64)?;
+        }
+        arang_core::Event::ModeChanged { from, to } => {
+            match from {
+                Some(from) => table.set("from", from.clone())?,
+                None => table.set("from", Value::Nil)?,
+            }
+            table.set("to", to.clone())?;
+        }
+        arang_core::Event::CommandExecuted { id } => {
+            table.set("id", id.clone())?;
+        }
+        arang_core::Event::Custom { payload, .. } => {
+            let payload_table = lua.create_table()?;
+            for (index, value) in payload.iter().enumerate() {
+                payload_table.set(index + 1, to_lua(lua, value)?)?;
+            }
+            table.set("payload", payload_table)?;
+        }
+    }
+    Ok(table)
+}
+
+/// Emit a typed event on the `__arang.emit_typed` channel. Called by the host
+/// (Rust); Lua plugins cannot inject into the typed channel directly.
+pub(crate) fn emit_event_typed(lua: &Lua, event: &arang_core::Event) -> Result<()> {
+    let arang: Table = lua.globals().get("__arang")?;
+    let helper: Function = arang.get("emit_typed")?;
+    let payload = event_to_lua(lua, event)?;
+    let origin = if event.is_core() { "core" } else { "custom" };
+    payload.set("origin", origin)?;
+    helper.call::<()>((event.canonical_name(), payload, origin))
 }

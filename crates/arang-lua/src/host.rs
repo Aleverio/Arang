@@ -191,6 +191,7 @@ impl Host {
             match result {
                 Ok(id) => {
                     self.emit("buffer:open", vec![Value::Integer(id as i64)])?;
+                    self.emit_event(&arang_core::Event::BufferOpened { id: id as u64 })?;
                 }
                 Err(error) => self.record_error(error.to_string()),
             }
@@ -301,6 +302,28 @@ impl Host {
         Ok(())
     }
 
+    /// Typed-event bridge (A6 / P1D): deliver a core [`arang_core::Event`] to
+    /// `arang.on_typed` subscribers. Additive; does not affect string hooks.
+    /// Typed events always originate from this host, never from Lua faking.
+    pub fn emit_event(&self, event: &arang_core::Event) -> anyhow::Result<()> {
+        let result = api::emit_event_typed(&self.lua, event).map_err(lua_error);
+        if let Err(error) = result {
+            self.shared.log(
+                "error",
+                &format!("emit_event {}: {error}", event.canonical_name()),
+            );
+        }
+        Ok(())
+    }
+
+    /// Unload/suspend cleanup: remove string hooks + typed hooks + commands
+    /// owned by `owner`. Returns the number of removed entries.
+    pub fn unsubscribe_all(&self, owner: &str) -> anyhow::Result<u64> {
+        let arang: Table = self.lua.globals().get("__arang").map_err(lua_error)?;
+        let clear: Function = arang.get("unsubscribe_all").map_err(lua_error)?;
+        clear.call::<u64>(owner.to_string()).map_err(lua_error)
+    }
+
     fn dispatch(&mut self, name: &str, args: &[String]) -> anyhow::Result<()> {
         let result = (|| -> mlua::Result<bool> {
             let arang: Table = self.lua.globals().get("__arang")?;
@@ -332,6 +355,9 @@ impl Host {
 
         let value = Value::String(self.lua.create_string(name).map_err(lua_error)?);
         self.emit("command", vec![value])?;
+        self.emit_event(&arang_core::Event::CommandExecuted {
+            id: name.to_string(),
+        })?;
         Ok(())
     }
 
@@ -411,8 +437,13 @@ impl Host {
     fn after_call(&mut self, content_before: u64) -> anyhow::Result<()> {
         let content_after = self.shared.editor.borrow().content_revision();
         if content_after != content_before {
-            let id = self.shared.editor.borrow().active_id();
+            let editor = self.shared.editor.borrow();
+            let id = editor.active_id();
+            let version = editor.active_buffer().version;
+            drop(editor);
             self.emit("buffer:change", vec![Value::Integer(id as i64)])?;
+            // additive typed bridge: real core event for `arang.on_typed`
+            self.emit_event(&arang_core::Event::BufferChanged { id, version })?;
         }
         Ok(())
     }

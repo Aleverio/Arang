@@ -11,6 +11,12 @@ __arang = {
   ui = {},
   next_id = 0,
   emit_depth = 0,
+  -- typed-event bridge (additive; never touches `hooks`)
+  typed_hooks = {},
+  -- command discovery metadata (additive; `commands` stays name -> function)
+  command_meta = {},
+  -- owner context: default owner recorded on subscriptions/commands; "global" fallback
+  current_owner = nil,
 }
 
 function __arang.next()
@@ -40,6 +46,7 @@ end
 function __arang.add_command(fn)
   local name = "__fn_" .. __arang.next()
   __arang.commands[name] = fn
+  __arang.command_meta[name] = { id = name, title = name, source = "__keymap", hidden = true }
   return name
 end
 
@@ -50,9 +57,9 @@ function __arang.dispatch(name, args)
   return true
 end
 
-function __arang.add_hook(event, fn)
+function __arang.add_hook(event, fn, owner)
   local id = __arang.next()
-  table.insert(__arang.hooks, { id = id, event = event, fn = fn })
+  table.insert(__arang.hooks, { id = id, event = event, fn = fn, owner = __arang.owner_or_default(owner) })
   return id
 end
 
@@ -107,5 +114,84 @@ function __arang.prompt_event(kind, tag, text)
   elseif kind == "cancel" and prompt.on_cancel then
     __arang.safe(prompt.on_cancel)
   end
+end
+
+-- ------------------------------------------------- owner + typed bridge (additive)
+
+function __arang.owner_or_default(owner)
+  return owner or __arang.current_owner or "global"
+end
+
+-- typed-event subscription registry; only Rust pushes via `__arang.emit_typed`
+function __arang.add_typed_hook(event, fn, owner)
+  local id = __arang.next()
+  table.insert(__arang.typed_hooks, { id = id, event = event, fn = fn, owner = __arang.owner_or_default(owner) })
+  return id
+end
+
+function __arang.remove_typed_hook(id)
+  for i = #__arang.typed_hooks, 1, -1 do
+    if __arang.typed_hooks[i].id == id then table.remove(__arang.typed_hooks, i) end
+  end
+end
+
+function __arang.emit_typed(event, payload, origin)
+  if __arang.emit_depth > 16 then
+    __arang.report("event recursion limit reached while emitting " .. tostring(event))
+    return
+  end
+  local snapshot = {}
+  for _, hook in ipairs(__arang.typed_hooks) do
+    if hook.event == event or hook.event == "*" then snapshot[#snapshot + 1] = hook.fn end
+  end
+  __arang.emit_depth = __arang.emit_depth + 1
+  for _, fn in ipairs(snapshot) do
+    __arang.safe(fn, payload, origin)
+  end
+  __arang.emit_depth = __arang.emit_depth - 1
+end
+
+-- command discovery metadata (owner tracked via meta.source)
+function __arang.register_command(name, fn, meta, owner)
+  __arang.commands[name] = fn
+  local source = __arang.owner_or_default(owner)
+  local m = meta or {}
+  m.source = source
+  if m.title == nil then m.title = name end
+  if m.id == nil then m.id = name end
+  __arang.command_meta[name] = m
+  return name
+end
+
+function __arang.remove_command(name)
+  __arang.commands[name] = nil
+  __arang.command_meta[name] = nil
+end
+
+function __arang.remove_commands_by_owner(owner)
+  local removed = 0
+  for name, _ in pairs(__arang.commands) do
+    local meta = __arang.command_meta[name]
+    local source = meta and meta.source or nil
+    if source == owner then
+      __arang.commands[name] = nil
+      __arang.command_meta[name] = nil
+      removed = removed + 1
+    end
+  end
+  return removed
+end
+
+-- unload/suspend cleanup: remove string hooks + typed hooks + owned commands
+function __arang.unsubscribe_all(owner)
+  local removed = 0
+  for i = #__arang.hooks, 1, -1 do
+    if __arang.hooks[i].owner == owner then table.remove(__arang.hooks, i); removed = removed + 1 end
+  end
+  for i = #__arang.typed_hooks, 1, -1 do
+    if __arang.typed_hooks[i].owner == owner then table.remove(__arang.typed_hooks, i); removed = removed + 1 end
+  end
+  removed = removed + __arang.remove_commands_by_owner(owner)
+  return removed
 end
 "#;
