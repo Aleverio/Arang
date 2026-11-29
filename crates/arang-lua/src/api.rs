@@ -1,6 +1,6 @@
 //! The `arang` Lua API. This is the contract plugins are written against.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use arang_core::command::{allows_for_owner, CapabilitySet};
@@ -566,6 +566,152 @@ fn guard_api(lua: &Lua, table: &Table, cap: Capability, names: &[&str]) -> Resul
         let cap = cap.clone();
         let guarded = lua.create_function(move |lua, args: Variadic<Value>| {
             require_capability(lua, cap.clone())?;
+            function.call::<MultiValue>(args)
+        })?;
+        table.set(name, guarded)?;
+    }
+    Ok(())
+}
+
+// --------------------------------------------------------- scoped fs access
+
+#[derive(Clone, Copy)]
+enum FsScopeKind {
+    Read,
+    Write,
+    List,
+}
+
+impl FsScopeKind {
+    fn base(self) -> Capability {
+        match self {
+            FsScopeKind::Read => Capability::FsRead,
+            FsScopeKind::Write => Capability::FsWrite,
+            FsScopeKind::List => Capability::FsList,
+        }
+    }
+}
+
+/// Collapse `.` and `..` lexically and make the path absolute. `..` at the
+/// filesystem root is a no-op, matching path resolution semantics.
+fn normalize_absolute(path: &str) -> PathBuf {
+    let raw = Path::new(path);
+    let joined = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(raw)
+    };
+
+    let mut normalized = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            Component::RootDir => normalized.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push("..");
+                }
+            }
+            Component::Normal(part) => normalized.push(part),
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        PathBuf::from("/")
+    } else {
+        normalized
+    }
+}
+
+fn resolved_path(path: &Path) -> PathBuf {
+    if path.exists() {
+        path.canonicalize()
+            .unwrap_or_else(|_| normalize_absolute(&path.to_string_lossy()))
+    } else {
+        normalize_absolute(&path.to_string_lossy())
+    }
+}
+
+fn within_scope(target: &Path, roots: &[PathBuf]) -> bool {
+    let target = resolved_path(target);
+    roots
+        .iter()
+        .any(|root| target.starts_with(resolved_path(root)))
+}
+
+fn scoped_roots(lua: &Lua, kind: FsScopeKind) -> Result<Vec<PathBuf>> {
+    let owner = current_owner(lua)?;
+    let set = capability_set_for_owner(lua, &owner)?;
+    let mut roots = Vec::new();
+    for name in set.names() {
+        let Ok(capability) = Capability::parse(&name) else {
+            continue;
+        };
+        let scope = match (kind, capability) {
+            (FsScopeKind::Read, Capability::FsReadScope(scope)) => Some(scope),
+            (FsScopeKind::Write, Capability::FsWriteScope(scope)) => Some(scope),
+            (FsScopeKind::List, Capability::FsListScope(scope)) => Some(scope),
+            _ => None,
+        };
+        if let Some(scope) = scope {
+            roots.push(normalize_absolute(&scope));
+        }
+    }
+    roots.sort();
+    roots.dedup();
+    Ok(roots)
+}
+
+fn require_scoped_fs(lua: &Lua, base: Capability, kind: FsScopeKind, path: &str) -> Result<()> {
+    let owner = current_owner(lua)?;
+    if owner_is_trusted(lua, &owner)? {
+        return Ok(());
+    }
+    let set = capability_set_for_owner(lua, &owner)?;
+    if set.contains(&base) {
+        return Ok(());
+    }
+    let roots = scoped_roots(lua, kind)?;
+    if roots.is_empty() {
+        return Err(runtime_error(format!("capability denied: {}", base.name())));
+    }
+    let target = normalize_absolute(path);
+    if within_scope(&target, &roots) {
+        return Ok(());
+    }
+    Err(runtime_error(format!(
+        "capability denied: {} outside allowed scope for path {path}",
+        base.name()
+    )))
+}
+
+/// Like [`guard_api`], but accepts either the unscoped capability or a scope
+/// that contains the first argument (the path).
+fn guard_fs_api(
+    lua: &Lua,
+    table: &Table,
+    base: Capability,
+    kind: FsScopeKind,
+    names: &[&str],
+) -> Result<()> {
+    for &name in names {
+        let function: Function = table.get(name)?;
+        let owned_name = name.to_string();
+        let base = base.clone();
+        let guarded = lua.create_function(move |lua, args: Variadic<Value>| {
+            let path = match args.first() {
+                Some(Value::String(path)) => path.to_string_lossy().to_string(),
+                Some(Value::Nil) | None => ".".to_string(),
+                Some(other) => {
+                    return Err(runtime_error(format!(
+                        "{owned_name} path must be a string, got {}",
+                        other.type_name()
+                    )))
+                }
+            };
+            require_scoped_fs(lua, base.clone(), kind, &path)?;
             function.call::<MultiValue>(args)
         })?;
         table.set(name, guarded)?;
@@ -1529,12 +1675,25 @@ fn fs_api(lua: &Lua) -> Result<Table> {
         })?,
     )?;
 
-    guard_api(lua, &table, Capability::FsRead, &["read"])?;
-    guard_api(lua, &table, Capability::FsWrite, &["write", "mkdir"])?;
-    guard_api(
+    guard_fs_api(
+        lua,
+        &table,
+        Capability::FsRead,
+        FsScopeKind::Read,
+        &["read"],
+    )?;
+    guard_fs_api(
+        lua,
+        &table,
+        Capability::FsWrite,
+        FsScopeKind::Write,
+        &["write", "mkdir"],
+    )?;
+    guard_fs_api(
         lua,
         &table,
         Capability::FsList,
+        FsScopeKind::List,
         &["exists", "is_dir", "list", "walk"],
     )?;
     guard_api(lua, &table, Capability::FsCwd, &["cwd", "chdir", "abs"])?;
