@@ -11,7 +11,7 @@
 //! boundary; use [`CommandDescriptor::synthetic`] for those.
 
 use crate::{Error, Result, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// Stable namespaced command identifier (e.g. `arang.buffer.save`, `plugin.foo.lint`).
 pub type CommandId = String;
@@ -39,6 +39,12 @@ pub enum Capability {
     FsWrite,
     /// `fs.list` — list directories under an allowed prefix.
     FsList,
+    /// `fs.read:<scope>` — read files under an allowed prefix.
+    FsReadScope(String),
+    /// `fs.write:<scope>` — write files under an allowed prefix.
+    FsWriteScope(String),
+    /// `fs.list:<scope>` — list directories under an allowed prefix.
+    FsListScope(String),
     /// `fs.cwd` — read/change process working directory.
     FsCwd,
     /// `shell.exec` — spawn external processes.
@@ -72,6 +78,9 @@ impl Capability {
     pub const UI_OVERLAY: &'static str = "ui.overlay";
     pub const EVENT_EMIT_PREFIX: &'static str = "event.emit:";
     pub const EVENT_SUBSCRIBE_PREFIX: &'static str = "event.subscribe:";
+    pub const FS_READ_SCOPE_PREFIX: &'static str = "fs.read:";
+    pub const FS_WRITE_SCOPE_PREFIX: &'static str = "fs.write:";
+    pub const FS_LIST_SCOPE_PREFIX: &'static str = "fs.list:";
 
     /// Canonical capability name (e.g. `fs.read`, `event.emit:plugin.x.y`).
     pub fn name(&self) -> String {
@@ -79,6 +88,9 @@ impl Capability {
             Capability::FsRead => Self::FS_READ.to_string(),
             Capability::FsWrite => Self::FS_WRITE.to_string(),
             Capability::FsList => Self::FS_LIST.to_string(),
+            Capability::FsReadScope(scope) => format!("{}{scope}", Self::FS_READ_SCOPE_PREFIX),
+            Capability::FsWriteScope(scope) => format!("{}{scope}", Self::FS_WRITE_SCOPE_PREFIX),
+            Capability::FsListScope(scope) => format!("{}{scope}", Self::FS_LIST_SCOPE_PREFIX),
             Capability::FsCwd => Self::FS_CWD.to_string(),
             Capability::ShellExec => Self::SHELL_EXEC.to_string(),
             Capability::RuntimeLoad => Self::RUNTIME_LOAD.to_string(),
@@ -105,7 +117,13 @@ impl Capability {
             Self::COMMAND_REGISTER => Capability::CommandRegister,
             Self::UI_OVERLAY => Capability::UiOverlay,
             other => {
-                if let Some(event) = other.strip_prefix(Self::EVENT_EMIT_PREFIX) {
+                if let Some(scope) = other.strip_prefix(Self::FS_READ_SCOPE_PREFIX) {
+                    return Self::scoped(scope, Capability::FsReadScope);
+                } else if let Some(scope) = other.strip_prefix(Self::FS_WRITE_SCOPE_PREFIX) {
+                    return Self::scoped(scope, Capability::FsWriteScope);
+                } else if let Some(scope) = other.strip_prefix(Self::FS_LIST_SCOPE_PREFIX) {
+                    return Self::scoped(scope, Capability::FsListScope);
+                } else if let Some(event) = other.strip_prefix(Self::EVENT_EMIT_PREFIX) {
                     Capability::EventEmit(event.to_string())
                 } else if let Some(event) = other.strip_prefix(Self::EVENT_SUBSCRIBE_PREFIX) {
                     Capability::EventSubscribe(event.to_string())
@@ -114,6 +132,16 @@ impl Capability {
                 }
             }
         })
+    }
+
+    /// Build a scoped capability; an empty scope is a malformed name.
+    fn scoped(scope: &str, build: fn(String) -> Capability) -> Result<Self> {
+        if scope.is_empty() {
+            return Err(Error::invalid(format!(
+                "scoped capability needs a non-empty scope: {scope:?}"
+            )));
+        }
+        Ok(build(scope.to_string()))
     }
 }
 
@@ -414,6 +442,140 @@ impl CommandDescriptor {
         let mut descriptor = Self::synthetic(id, COMMAND_SOURCE_KEYMAP);
         descriptor.hidden = true;
         descriptor
+    }
+}
+
+// ---------------------------------------------------------------- registry
+
+/// Metadata-only command registry for discovery (palette, manifest, docs).
+///
+/// Stores descriptors, never callables; execution stays with the host/Lua
+/// runtime. `register` rejects duplicates, so a later module cannot silently
+/// shadow an existing id — replacement is an explicit `remove` + `register`.
+#[derive(Clone, Debug, Default)]
+pub struct CommandRegistry {
+    entries: BTreeMap<CommandId, CommandDescriptor>,
+}
+
+impl CommandRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a namespaced descriptor.
+    ///
+    /// Rejects duplicate ids, ids that fail [`validate_command_id`], and
+    /// `arang.*` ids from any source but [`COMMAND_SOURCE_CORE`].
+    pub fn register(&mut self, descriptor: CommandDescriptor) -> Result<()> {
+        validate_command_id(&descriptor.id)?;
+        self.insert(descriptor)
+    }
+
+    /// Register a legacy un-namespaced descriptor (`save`, `editor.save`,
+    /// `__fn_N`). The id is not checked for namespacing, but `arang.*` stays
+    /// reserved for core.
+    pub fn register_synthetic(&mut self, descriptor: CommandDescriptor) -> Result<()> {
+        self.insert(descriptor)
+    }
+
+    /// Remove a command; `true` when it was present.
+    pub fn remove(&mut self, id: &str) -> bool {
+        self.entries.remove(id).is_some()
+    }
+
+    pub fn get(&self, id: &str) -> Option<&CommandDescriptor> {
+        self.entries.get(id)
+    }
+
+    /// All descriptors, cloned and sorted by id.
+    pub fn list(&self) -> Vec<CommandDescriptor> {
+        self.entries.values().cloned().collect()
+    }
+
+    /// Check `args` against the descriptor's [`ArgSchema`]: required count and
+    /// per-argument type. Trailing optional arguments may be omitted.
+    pub fn validate_args(&self, id: &str, args: &[Value]) -> Result<()> {
+        let descriptor = self
+            .get(id)
+            .ok_or_else(|| Error::not_found(format!("unknown command: {id}")))?;
+        let schema = &descriptor.args_schema.args;
+        let required = schema.iter().filter(|spec| spec.required).count();
+        if args.len() < required {
+            return Err(Error::invalid(format!(
+                "command '{id}' needs at least {required} argument(s), got {}",
+                args.len()
+            )));
+        }
+        if args.len() > schema.len() {
+            return Err(Error::invalid(format!(
+                "command '{id}' accepts at most {} argument(s), got {}",
+                schema.len(),
+                args.len()
+            )));
+        }
+        for (spec, value) in schema.iter().zip(args) {
+            if !arg_type_matches(spec.arg_type, value) {
+                return Err(Error::invalid(format!(
+                    "command '{id}' argument '{}' expects {}, got {value:?}",
+                    spec.name,
+                    spec.arg_type.name()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Enforce the descriptor's capability requirement for `owner`.
+    ///
+    /// Trusted owners bypass grants; community owners need explicit grants.
+    pub fn authorize(&self, id: &str, owner: &str, grants: &CapabilitySet) -> Result<()> {
+        let descriptor = self
+            .get(id)
+            .ok_or_else(|| Error::not_found(format!("unknown command: {id}")))?;
+        if allows_requirement_for_owner(owner, grants, &descriptor.capability) {
+            return Ok(());
+        }
+        let needed: Vec<String> = descriptor
+            .capability
+            .capabilities()
+            .iter()
+            .map(Capability::name)
+            .collect();
+        Err(Error::invalid(format!(
+            "owner '{owner}' lacks capability ({}) required by command '{id}'",
+            needed.join(", ")
+        )))
+    }
+
+    fn insert(&mut self, descriptor: CommandDescriptor) -> Result<()> {
+        let id = &descriptor.id;
+        if id.is_empty() {
+            return Err(Error::invalid("command id must not be empty"));
+        }
+        if id.starts_with("arang.") && descriptor.source != COMMAND_SOURCE_CORE {
+            return Err(Error::invalid(format!(
+                "command '{id}' is reserved for core (source '{}')",
+                descriptor.source
+            )));
+        }
+        if self.entries.contains_key(id) {
+            return Err(Error::invalid(format!(
+                "command '{id}' is already registered"
+            )));
+        }
+        self.entries.insert(descriptor.id.clone(), descriptor);
+        Ok(())
+    }
+}
+
+/// Ints are accepted where a float is expected; everything else is strict.
+fn arg_type_matches(arg_type: ArgType, value: &Value) -> bool {
+    match arg_type {
+        ArgType::Str => matches!(value, Value::Str(_)),
+        ArgType::Int => matches!(value, Value::Int(_)),
+        ArgType::Bool => matches!(value, Value::Bool(_)),
+        ArgType::Float => matches!(value, Value::Float(_) | Value::Int(_)),
+        ArgType::Value => true,
     }
 }
 

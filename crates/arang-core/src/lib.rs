@@ -21,8 +21,8 @@ pub mod view;
 pub use buffer::{Buffer, Cursor, Scroll};
 pub use command::{
     ArgSchema, ArgSpec, ArgType, Capability, CapabilityRequirement, CommandDescriptor, CommandId,
-    ContextFilter, COMMAND_SOURCE_CORE, COMMAND_SOURCE_GLOBAL, COMMAND_SOURCE_KEYMAP,
-    COMMAND_SOURCE_LUA,
+    CommandRegistry, ContextFilter, COMMAND_SOURCE_CORE, COMMAND_SOURCE_GLOBAL,
+    COMMAND_SOURCE_KEYMAP, COMMAND_SOURCE_LUA,
 };
 pub use editor::{Editor, Message, MessageLevel, Prompt, PromptEvent};
 pub use error::{Error, Result};
