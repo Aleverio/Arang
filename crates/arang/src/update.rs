@@ -7,6 +7,10 @@ use semver::Version;
 const REPO_OWNER: &str = "Aleverio";
 const REPO_NAME: &str = "Arang";
 const BIN_NAME: &str = "ar";
+/// Release archives wrap the binaries in `arang-v<version>-<target>/`.
+/// `self_update` looks for the binary at the archive root by default, so the
+/// nested path has to be declared explicitly.
+const ARCHIVE_BIN_PATH: &str = "arang-v{{ version }}-{{ target }}/{{ bin }}";
 
 /// Detect the release asset target string matching our workflow naming.
 /// Format: arang-{version}-{target}.{tar.gz|zip}
@@ -103,6 +107,7 @@ pub fn run_update(check_only: bool) -> Result<i32> {
             .repo_owner(REPO_OWNER)
             .repo_name(REPO_NAME)
             .bin_name(BIN_NAME)
+            .bin_path_in_archive(ARCHIVE_BIN_PATH)
             .identifier(&identifier)
             .show_download_progress(true)
             .current_version(current)
@@ -134,6 +139,17 @@ pub fn check_command() -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_bin_path_matches_release_layout() {
+        assert_eq!(
+            ARCHIVE_BIN_PATH,
+            "arang-v{{ version }}-{{ target }}/{{ bin }}"
+        );
+        assert!(ARCHIVE_BIN_PATH.contains("{{ version }}"));
+        assert!(ARCHIVE_BIN_PATH.contains("{{ target }}"));
+        assert!(ARCHIVE_BIN_PATH.ends_with("/{{ bin }}"));
+    }
 
     #[test]
     fn detects_target() {

@@ -8,6 +8,12 @@ workflow menambahkan daftar aset hasil build dan catatan otomatis dari GitHub.
 Tulis deskripsi dalam Bahasa Indonesia. Gunakan bullet point yang menjelaskan dampak
 bagi pengguna, bukan detail internal saja.
 
+## 0.1.16
+
+- Memperbaiki `ar --update`: pembaruan kini menemukan biner di dalam folder
+  `arang-v<versi>-<target>/` pada arsip rilis, sehingga self-update benar-benar
+  berhasil dan tidak lagi berhenti dengan galat "Could not find the required path".
+
 ## 0.1.15
 
 - Rilis kini otomatis: cukup menaikkan `version` di `Cargo.toml` dan push ke `main`.
