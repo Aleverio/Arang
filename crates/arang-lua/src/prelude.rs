@@ -17,6 +17,9 @@ __arang = {
   command_meta = {},
   -- owner context: default owner recorded on subscriptions/commands; "global" fallback
   current_owner = nil,
+  -- capability enforcement (additive): owner -> { [capability] = true }, owner metadata
+  capability_grants = {},
+  owner_meta = {},
 }
 
 function __arang.next()
@@ -89,9 +92,9 @@ function __arang.emit_args(event, args)
   __arang.emit(event, table.unpack(args or {}))
 end
 
-function __arang.add_overlay(fn)
+function __arang.add_overlay(fn, owner)
   local id = __arang.next()
-  table.insert(__arang.overlays, { id = id, fn = fn })
+  table.insert(__arang.overlays, { id = id, fn = fn, owner = __arang.owner_or_default(owner) })
   return id
 end
 
@@ -99,6 +102,17 @@ function __arang.remove_overlay(id)
   for i = #__arang.overlays, 1, -1 do
     if __arang.overlays[i].id == id then table.remove(__arang.overlays, i) end
   end
+end
+
+function __arang.remove_overlays_by_owner(owner)
+  local removed = 0
+  for i = #__arang.overlays, 1, -1 do
+    if __arang.overlays[i].owner == owner then
+      table.remove(__arang.overlays, i)
+      removed = removed + 1
+    end
+  end
+  return removed
 end
 
 function __arang.prompt_event(kind, tag, text)
@@ -192,6 +206,25 @@ function __arang.unsubscribe_all(owner)
     if __arang.typed_hooks[i].owner == owner then table.remove(__arang.typed_hooks, i); removed = removed + 1 end
   end
   removed = removed + __arang.remove_commands_by_owner(owner)
+  removed = removed + __arang.remove_overlays_by_owner(owner)
   return removed
+end
+
+-- runtime.load gate for `:lua` / `:source` (they call the native load/loadfile).
+-- Builtin/global owner is trusted; community owners need an explicit grant.
+__arang.native_load = load
+__arang.native_loadfile = loadfile
+__arang.native_dofile = dofile
+load = function(...)
+  arang.cap.require("runtime.load")
+  return __arang.native_load(...)
+end
+loadfile = function(...)
+  arang.cap.require("runtime.load")
+  return __arang.native_loadfile(...)
+end
+dofile = function(...)
+  arang.cap.require("runtime.load")
+  return __arang.native_dofile(...)
 end
 "#;

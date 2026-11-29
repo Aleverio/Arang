@@ -3,11 +3,12 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use arang_core::command::{allows_for_owner, allows_requirement_for_owner, CapabilitySet};
 use arang_core::{
     Action, Capability, CapabilityRequirement, CommandDescriptor, Cursor, MessageLevel,
     Value as CoreValue,
 };
-use mlua::{Function, Lua, Result, Table, Value, Variadic};
+use mlua::{Function, Lua, MultiValue, Result, Table, Value, Variadic};
 
 use crate::convert::{
     buffer_info, core_value, cursor_from_value, cursor_table, expect_string, runtime_error,
@@ -26,11 +27,16 @@ pub fn install(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
     arang.set("cmd", cmd_api(lua)?)?;
     arang.set("ui", ui_api(lua, shared)?)?;
     arang.set("log", log_api(lua, shared)?)?;
+    arang.set("cap", cap_api(lua)?)?;
+    // additive alias: `arang.command` mirrors the legacy `arang.cmd` table
+    let command_alias: Value = arang.get("cmd")?;
+    arang.set("command", command_alias)?;
 
     arang.set(
         "on",
         lua.create_function(|lua, (event, f): (String, Function)| {
             let arang: Table = lua.globals().get("__arang")?;
+            require_event_capability(lua, "event.subscribe:", &event)?;
             let add: Function = arang.get("add_hook")?;
             add.call::<i64>((event, f))
         })?,
@@ -46,6 +52,7 @@ pub fn install(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
     arang.set(
         "emit",
         lua.create_function(|lua, (event, args): (String, Variadic<Value>)| {
+            require_event_capability(lua, "event.emit:", &event)?;
             emit(lua, &event, args.into_iter().collect())
         })?,
     )?;
@@ -57,6 +64,7 @@ pub fn install(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
         "on_owned",
         lua.create_function(
             |lua, (event, f, owner): (String, Function, Option<String>)| {
+                require_event_capability(lua, "event.subscribe:", &event)?;
                 let arang: Table = lua.globals().get("__arang")?;
                 let add: Function = arang.get("add_hook")?;
                 let owner = match owner {
@@ -105,6 +113,7 @@ pub fn install(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
                     None => Value::Nil,
                 };
                 let event = event.unwrap_or_else(|| "*".to_string());
+                require_event_capability(lua, "event.subscribe:", &event)?;
                 add.call::<i64>((event, f, owner))
             },
         )?,
@@ -129,7 +138,8 @@ pub fn install(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
                 .into_iter()
                 .map(core_value)
                 .collect::<Result<Vec<CoreValue>>>()?;
-            let event = arang_core::Event::custom(name, payload).map_err(core_err)?;
+            let event = arang_core::Event::custom(name.clone(), payload).map_err(core_err)?;
+            require_event_capability(lua, "event.emit:", &name)?;
             emit_event_typed(lua, &event)
         })?,
     )?;
@@ -170,6 +180,233 @@ fn emit(lua: &Lua, event: &str, args: Vec<Value>) -> Result<()> {
 
 fn core_err(error: arang_core::Error) -> mlua::Error {
     runtime_error(error.to_string())
+}
+
+// ------------------------------------------------------ capability enforcement
+
+fn current_owner(lua: &Lua) -> Result<String> {
+    let arang: Table = lua.globals().get("__arang")?;
+    let helper: Function = arang.get("owner_or_default")?;
+    helper.call::<String>(())
+}
+
+/// Core trust list plus declared owner metadata. An owner that was never
+/// declared keeps legacy trusted behaviour (old Lua code may assign
+/// `__arang.current_owner` directly); host-loaded plugin owners are declared
+/// as community by the host's `exec_as` bridge.
+fn owner_is_trusted(lua: &Lua, owner: &str) -> Result<bool> {
+    if arang_core::command::is_trusted_owner(owner) {
+        return Ok(true);
+    }
+    let arang: Table = lua.globals().get("__arang")?;
+    let meta: Table = arang.get("owner_meta")?;
+    let declared: Option<Table> = meta.get(owner)?;
+    Ok(match declared {
+        Some(entry) => entry.get::<Option<bool>>("trusted")?.unwrap_or(false),
+        None => true,
+    })
+}
+
+fn owner_grant_table(lua: &Lua, owner: &str) -> Result<Table> {
+    let arang: Table = lua.globals().get("__arang")?;
+    let grants: Table = arang.get("capability_grants")?;
+    match grants.get::<Option<Table>>(owner)? {
+        Some(entry) => Ok(entry),
+        None => {
+            let entry = lua.create_table()?;
+            grants.set(owner, entry.clone())?;
+            Ok(entry)
+        }
+    }
+}
+
+fn capability_set_for_owner(lua: &Lua, owner: &str) -> Result<CapabilitySet> {
+    let arang: Table = lua.globals().get("__arang")?;
+    let grants: Table = arang.get("capability_grants")?;
+    let mut set = CapabilitySet::new();
+    if let Some(entry) = grants.get::<Option<Table>>(owner)? {
+        for pair in entry.pairs::<String, bool>() {
+            let (name, enabled) = pair?;
+            if enabled {
+                if let Ok(cap) = Capability::parse(&name) {
+                    set.grant(cap);
+                }
+            }
+        }
+    }
+    Ok(set)
+}
+
+fn require_capability(lua: &Lua, cap: Capability) -> Result<()> {
+    let owner = current_owner(lua)?;
+    let grants = capability_set_for_owner(lua, &owner)?;
+    if owner_is_trusted(lua, &owner)? || allows_for_owner(&owner, &grants, &cap) {
+        return Ok(());
+    }
+    Err(runtime_error(format!(
+        "capability denied: {} for owner {}",
+        cap.name(),
+        owner
+    )))
+}
+
+fn require_capability_requirement(lua: &Lua, requirement: &CapabilityRequirement) -> Result<()> {
+    let owner = current_owner(lua)?;
+    let grants = capability_set_for_owner(lua, &owner)?;
+    if owner_is_trusted(lua, &owner)? || allows_requirement_for_owner(&owner, &grants, requirement)
+    {
+        return Ok(());
+    }
+    Err(runtime_error(format!(
+        "capability requirement denied ({:?}) for owner {}",
+        requirement, owner
+    )))
+}
+
+fn require_event_capability(lua: &Lua, prefix: &str, event: &str) -> Result<()> {
+    let cap = Capability::parse(&format!("{prefix}{event}")).map_err(core_err)?;
+    require_capability(lua, cap)
+}
+
+fn require_trusted_owner(lua: &Lua) -> Result<()> {
+    let owner = current_owner(lua)?;
+    if owner_is_trusted(lua, &owner)? {
+        Ok(())
+    } else {
+        Err(runtime_error(format!(
+            "capability management denied for owner {owner}"
+        )))
+    }
+}
+
+fn capability_values(values: Variadic<Value>) -> Result<Vec<Capability>> {
+    let mut out = Vec::new();
+    for value in values {
+        out.extend(capability_list_from_value(value)?);
+    }
+    Ok(out)
+}
+
+/// Wrap existing API functions with one capability check; signatures stay intact.
+fn guard_api(lua: &Lua, table: &Table, cap: Capability, names: &[&str]) -> Result<()> {
+    for &name in names {
+        let function: Function = table.get(name)?;
+        let cap = cap.clone();
+        let guarded = lua.create_function(move |lua, args: Variadic<Value>| {
+            require_capability(lua, cap.clone())?;
+            function.call::<MultiValue>(args)
+        })?;
+        table.set(name, guarded)?;
+    }
+    Ok(())
+}
+
+/// Additive capability management API. Grant/revoke/declare are restricted to
+/// trusted owners; the Rust host bridge uses that same path for community owners.
+fn cap_api(lua: &Lua) -> Result<Table> {
+    let table = lua.create_table()?;
+
+    table.set(
+        "current",
+        lua.create_function(|lua, ()| current_owner(lua))?,
+    )?;
+    table.set(
+        "require",
+        lua.create_function(|lua, name: String| {
+            let cap = Capability::parse(&name).map_err(core_err)?;
+            require_capability(lua, cap)
+        })?,
+    )?;
+    table.set(
+        "has",
+        lua.create_function(|lua, (owner, name): (String, String)| {
+            let cap = Capability::parse(&name).map_err(core_err)?;
+            Ok(owner_is_trusted(lua, &owner)?
+                || allows_for_owner(&owner, &capability_set_for_owner(lua, &owner)?, &cap))
+        })?,
+    )?;
+    table.set(
+        "grant",
+        lua.create_function(|lua, (owner, caps): (String, Variadic<Value>)| {
+            require_trusted_owner(lua)?;
+            let mut count = 0usize;
+            for cap in capability_values(caps)? {
+                owner_grant_table(lua, &owner)?.set(cap.name(), true)?;
+                count += 1;
+            }
+            Ok(count)
+        })?,
+    )?;
+    table.set(
+        "revoke",
+        lua.create_function(|lua, (owner, caps): (String, Variadic<Value>)| {
+            require_trusted_owner(lua)?;
+            let arang: Table = lua.globals().get("__arang")?;
+            let grants: Table = arang.get("capability_grants")?;
+            let mut count = 0usize;
+            for cap in capability_values(caps)? {
+                let name = cap.name();
+                if let Some(entry) = grants.get::<Option<Table>>(owner.clone())? {
+                    if entry.get::<Option<bool>>(name.clone())?.is_some() {
+                        entry.set(name, Value::Nil)?;
+                        count += 1;
+                    }
+                }
+            }
+            Ok(count)
+        })?,
+    )?;
+    // `declare(owner, { namespace=, trusted=, capabilities= })` records owner
+    // metadata; `trusted` defaults to false, so community owners stay deny.
+    table.set(
+        "declare",
+        lua.create_function(|lua, (owner, opts): (String, Option<Table>)| {
+            require_trusted_owner(lua)?;
+            let arang: Table = lua.globals().get("__arang")?;
+            let meta: Table = arang.get("owner_meta")?;
+            let entry = lua.create_table()?;
+            entry.set(
+                "namespace",
+                match &opts {
+                    Some(opts) => opts.get::<Option<String>>("namespace")?,
+                    None => None,
+                },
+            )?;
+            entry.set(
+                "trusted",
+                match &opts {
+                    Some(opts) => opts.get::<Option<bool>>("trusted")?.unwrap_or(false),
+                    None => false,
+                },
+            )?;
+            meta.set(owner.clone(), entry)?;
+            let caps = match opts {
+                Some(opts) => capability_list_from_value(opts.get::<Value>("capabilities")?)?,
+                None => Vec::new(),
+            };
+            let mut granted = 0usize;
+            for cap in caps {
+                owner_grant_table(lua, &owner)?.set(cap.name(), true)?;
+                granted += 1;
+            }
+            Ok(granted)
+        })?,
+    )?;
+    table.set(
+        "with_owner",
+        lua.create_function(
+            |lua, (owner, function, args): (String, Function, Variadic<Value>)| {
+                let arang: Table = lua.globals().get("__arang")?;
+                let previous: Value = arang.get("current_owner")?;
+                arang.set("current_owner", owner)?;
+                let result = function.call::<MultiValue>(args);
+                arang.set("current_owner", previous)?;
+                result
+            },
+        )?,
+    )?;
+
+    Ok(table)
 }
 
 fn active_id(shared: &Shared) -> u64 {
@@ -836,6 +1073,32 @@ fn buffer_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
         })?,
     )?;
 
+    guard_api(
+        lua,
+        &table,
+        Capability::BufferEdit,
+        &[
+            "new",
+            "open",
+            "save",
+            "close",
+            "set_lines",
+            "set_line",
+            "insert",
+            "insert_at",
+            "delete",
+            "set_cursor",
+            "move",
+            "delete_char",
+            "delete_back",
+            "delete_line",
+            "undo",
+            "redo",
+            "set_filetype",
+            "transaction",
+        ],
+    )?;
+
     Ok(table)
 }
 
@@ -994,6 +1257,16 @@ fn fs_api(lua: &Lua) -> Result<Table> {
         })?,
     )?;
 
+    guard_api(lua, &table, Capability::FsRead, &["read"])?;
+    guard_api(lua, &table, Capability::FsWrite, &["write", "mkdir"])?;
+    guard_api(
+        lua,
+        &table,
+        Capability::FsList,
+        &["exists", "is_dir", "list", "walk"],
+    )?;
+    guard_api(lua, &table, Capability::FsCwd, &["cwd", "chdir", "abs"])?;
+
     Ok(table)
 }
 
@@ -1124,6 +1397,7 @@ fn cmd_api(lua: &Lua) -> Result<Table> {
         "register",
         lua.create_function(
             |lua, (name, function, opts): (String, Function, Option<Table>)| {
+                require_capability(lua, Capability::CommandRegister)?;
                 let arang: Table = lua.globals().get("__arang")?;
                 let register: Function = arang.get("register_command")?;
                 let descriptor = command_descriptor_from_opts(lua, &name, opts)?;
@@ -1138,6 +1412,15 @@ fn cmd_api(lua: &Lua) -> Result<Table> {
         "run",
         lua.create_function(|lua, (name, args): (String, Variadic<Value>)| {
             let arang: Table = lua.globals().get("__arang")?;
+            let meta_table: Table = arang.get("command_meta")?;
+            let meta: Option<Table> = meta_table.get(name.clone())?;
+            if let Some(meta) = meta {
+                let value = meta.get::<Value>("capability")?;
+                if !matches!(value, Value::Nil) {
+                    let requirement = capability_requirement_from_value(value)?;
+                    require_capability_requirement(lua, &requirement)?;
+                }
+            }
             let dispatch: Function = arang.get("dispatch")?;
             let table = lua.create_table()?;
             for (index, value) in args.into_iter().enumerate() {
@@ -1261,9 +1544,10 @@ fn ui_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
     table.set(
         "overlay",
         lua.create_function(|lua, function: Function| {
+            require_capability(lua, Capability::UiOverlay)?;
             let arang: Table = lua.globals().get("__arang")?;
             let add: Function = arang.get("add_overlay")?;
-            add.call::<i64>(function)
+            add.call::<i64>((function, Value::Nil))
         })?,
     )?;
 

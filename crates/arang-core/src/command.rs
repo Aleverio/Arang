@@ -11,6 +11,7 @@
 //! boundary; use [`CommandDescriptor::synthetic`] for those.
 
 use crate::{Error, Result, Value};
+use std::collections::HashSet;
 
 /// Stable namespaced command identifier (e.g. `arang.buffer.save`, `plugin.foo.lint`).
 pub type CommandId = String;
@@ -146,6 +147,94 @@ impl CapabilityRequirement {
             CapabilityRequirement::All(_) => "all",
         }
     }
+}
+
+// ------------------------------------------------------- capability checking
+
+/// Owners trusted by default: kernel/host/runtime and legacy global Lua code.
+///
+/// Every other owner (notably community plugins) starts with zero grants and
+/// must be granted capabilities explicitly by the host.
+pub const TRUSTED_OWNERS: &[&str] = &[
+    COMMAND_SOURCE_GLOBAL,
+    COMMAND_SOURCE_CORE,
+    COMMAND_SOURCE_LUA,
+    COMMAND_SOURCE_KEYMAP,
+    "builtin",
+    "core",
+    "host",
+    "runtime",
+];
+
+/// `true` for builtin/core/host/runtime owners, `false` for community modules.
+pub fn is_trusted_owner(owner: &str) -> bool {
+    TRUSTED_OWNERS.contains(&owner)
+        || ["arang.", "builtin.", "core.", "host.", "runtime."]
+            .iter()
+            .any(|prefix| owner.starts_with(prefix))
+}
+
+/// Explicit grants for one owner. Default is empty => deny for every capability.
+#[derive(Clone, Debug, Default)]
+pub struct CapabilitySet {
+    granted: HashSet<Capability>,
+}
+
+impl CapabilitySet {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_caps(caps: impl IntoIterator<Item = Capability>) -> Self {
+        Self {
+            granted: caps.into_iter().collect(),
+        }
+    }
+
+    /// Returns `true` when the capability was not already granted.
+    pub fn grant(&mut self, cap: Capability) -> bool {
+        self.granted.insert(cap)
+    }
+
+    /// Returns `true` when the capability was present.
+    pub fn revoke(&mut self, cap: &Capability) -> bool {
+        self.granted.remove(cap)
+    }
+
+    pub fn contains(&self, cap: &Capability) -> bool {
+        self.granted.contains(cap)
+    }
+
+    /// Check an A6 command capability requirement against this grant set.
+    pub fn allows(&self, requirement: &CapabilityRequirement) -> bool {
+        match requirement {
+            CapabilityRequirement::None => true,
+            CapabilityRequirement::Any(caps) => caps.iter().any(|cap| self.contains(cap)),
+            CapabilityRequirement::All(caps) => caps.iter().all(|cap| self.contains(cap)),
+        }
+    }
+
+    /// Canonical names of the granted capabilities.
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.granted.iter().map(Capability::name).collect();
+        names.sort();
+        names
+    }
+}
+
+/// Single helper used by the Lua boundary: trusted owners bypass grants;
+/// community owners need an explicit matching grant.
+pub fn allows_for_owner(owner: &str, grants: &CapabilitySet, cap: &Capability) -> bool {
+    is_trusted_owner(owner) || grants.contains(cap)
+}
+
+/// Requirement variant of [`allows_for_owner`] for A6 command descriptors.
+pub fn allows_requirement_for_owner(
+    owner: &str,
+    grants: &CapabilitySet,
+    requirement: &CapabilityRequirement,
+) -> bool {
+    is_trusted_owner(owner) || grants.allows(requirement)
 }
 
 // ---------------------------------------------------------------- args schema
@@ -444,5 +533,48 @@ mod tests {
         let k = CommandDescriptor::keymap_synthetic("__fn_3");
         assert_eq!(k.source, COMMAND_SOURCE_KEYMAP);
         assert!(k.hidden);
+    }
+
+    #[test]
+    fn capability_check_default_denies_community_owner() {
+        let grants = CapabilitySet::new();
+        assert!(is_trusted_owner("arang"));
+        assert!(is_trusted_owner("runtime"));
+        assert!(!is_trusted_owner("plugin.demo"));
+        assert!(!allows_for_owner(
+            "plugin.demo",
+            &grants,
+            &Capability::FsWrite
+        ));
+        assert!(allows_for_owner("arang", &grants, &Capability::FsWrite));
+    }
+
+    #[test]
+    fn capability_check_grants_and_requirements() {
+        let mut grants = CapabilitySet::from_caps([Capability::FsRead]);
+        assert!(grants.grant(Capability::FsWrite));
+        assert!(!grants.grant(Capability::FsWrite));
+        assert!(allows_for_owner(
+            "plugin.demo",
+            &grants,
+            &Capability::FsWrite
+        ));
+        assert!(allows_requirement_for_owner(
+            "plugin.demo",
+            &grants,
+            &CapabilityRequirement::All(vec![Capability::FsRead, Capability::FsWrite])
+        ));
+        assert!(!allows_requirement_for_owner(
+            "plugin.demo",
+            &grants,
+            &CapabilityRequirement::All(vec![Capability::FsRead, Capability::ShellExec])
+        ));
+        assert!(allows_requirement_for_owner(
+            "plugin.demo",
+            &grants,
+            &CapabilityRequirement::Any(vec![Capability::FsRead, Capability::ShellExec])
+        ));
+        assert!(grants.revoke(&Capability::FsWrite));
+        assert_eq!(grants.names(), vec!["fs.read".to_string()]);
     }
 }

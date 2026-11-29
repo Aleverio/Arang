@@ -31,7 +31,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arang"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "arang-core",
@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "arang-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "ropey",
  "unicode-width 0.2.0",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "arang-lua"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "arang-core",
@@ -60,14 +60,14 @@ dependencies = [
 
 [[package]]
 name = "arang-platform"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "arang-core",
 ]
 
 [[package]]
 name = "arang-tui"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "arang-core",

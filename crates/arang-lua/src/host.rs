@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anyhow::{anyhow, Context};
+use arang_core::command::COMMAND_SOURCE_CORE;
 use arang_core::util::{display_width, number_width};
 use arang_core::{Cursor, Editor, Keymaps, MessageLevel, Outcome, StyleSpec};
 use mlua::{Function, Lua, MultiValue, Table, Value};
@@ -171,7 +172,11 @@ impl Host {
                     .unwrap_or_default();
                 plugins.sort();
                 for plugin in plugins {
-                    self.load_file(&plugin);
+                    let stem = plugin
+                        .file_stem()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("unknown");
+                    self.load_file_as(&format!("plugin.{stem}"), &plugin);
                 }
             }
         }
@@ -200,15 +205,58 @@ impl Host {
     }
 
     fn load_file(&mut self, path: &Path) {
+        self.load_file_as(COMMAND_SOURCE_CORE, path);
+    }
+
+    /// Load a Lua file under an explicit owner. Builtin/runtime/config files
+    /// keep the trusted owner; plugin files are loaded as community owners.
+    fn load_file_as(&mut self, owner: &str, path: &Path) {
         match fs::read_to_string(path) {
             Ok(source) => {
                 self.config_files.push(path.to_path_buf());
-                if let Err(error) = self.exec(&source, &path.display().to_string()) {
+                if let Err(error) = self.exec_as(owner, &source, &path.display().to_string()) {
                     self.record_error(format!("{}: {error}", path.display()));
                 }
             }
             Err(error) => self.record_error(format!("{}: {error}", path.display())),
         }
+    }
+
+    fn exec_as(&mut self, owner: &str, source: &str, name: &str) -> anyhow::Result<()> {
+        self.ensure_owner_declared(owner)?;
+        let previous = self.owner()?;
+        self.set_owner(owner)?;
+        let result = self.exec(source, name);
+        self.set_owner(&previous)?;
+        result
+    }
+
+    /// First execution under an unknown owner declares it as community.
+    /// Legacy Lua code that only assigns `current_owner` stays undeclared
+    /// (and therefore trusted), which keeps old runtime/config code working.
+    fn ensure_owner_declared(&self, owner: &str) -> anyhow::Result<()> {
+        if arang_core::command::is_trusted_owner(owner) {
+            return Ok(());
+        }
+        let arang: Table = self.lua.globals().get("__arang").map_err(lua_error)?;
+        let meta: Table = arang.get("owner_meta").map_err(lua_error)?;
+        if meta
+            .get::<Option<Table>>(owner)
+            .map_err(lua_error)?
+            .is_some()
+        {
+            return Ok(());
+        }
+        self.as_core_owner(|this| -> mlua::Result<()> {
+            let arang: Table = this.lua.globals().get("arang")?;
+            let cap: Table = arang.get("cap")?;
+            let declare: Function = cap.get("declare")?;
+            let opts = this.lua.create_table()?;
+            opts.set("namespace", owner.to_string())?;
+            opts.set("trusted", false)?;
+            declare.call::<u64>((owner.to_string(), opts))?;
+            Ok(())
+        })
     }
 
     fn exec(&mut self, source: &str, name: &str) -> anyhow::Result<()> {
@@ -275,10 +323,72 @@ impl Host {
         self.shared.log(level, message);
     }
 
+    /// Current Lua owner (P1D metadata); "global" when unset.
+    pub fn owner(&self) -> anyhow::Result<String> {
+        let arang: Table = self.lua.globals().get("__arang").map_err(lua_error)?;
+        let helper: Function = arang.get("owner_or_default").map_err(lua_error)?;
+        helper.call::<String>(()).map_err(lua_error)
+    }
+
+    fn set_owner(&self, owner: &str) -> anyhow::Result<()> {
+        let arang: Table = self.lua.globals().get("__arang").map_err(lua_error)?;
+        arang
+            .set("current_owner", owner.to_string())
+            .map_err(lua_error)
+    }
+
+    fn as_core_owner<T>(&self, f: impl FnOnce(&Self) -> mlua::Result<T>) -> anyhow::Result<T> {
+        let previous = self.owner()?;
+        self.set_owner(COMMAND_SOURCE_CORE)?;
+        let result = f(self);
+        self.set_owner(&previous)?;
+        result.map_err(lua_error)
+    }
+
+    /// Grant capabilities to an owner. Only callable from host/core context.
+    pub fn grant_capability(&self, owner: &str, capability: &str) -> anyhow::Result<u64> {
+        self.as_core_owner(|this| -> mlua::Result<u64> {
+            let arang: Table = this.lua.globals().get("arang")?;
+            let cap: Table = arang.get("cap")?;
+            let grant: Function = cap.get("grant")?;
+            grant.call::<u64>((owner.to_string(), capability.to_string()))
+        })
+    }
+
+    /// Revoke a previously granted capability.
+    pub fn revoke_capability(&self, owner: &str, capability: &str) -> anyhow::Result<u64> {
+        self.as_core_owner(|this| -> mlua::Result<u64> {
+            let arang: Table = this.lua.globals().get("arang")?;
+            let cap: Table = arang.get("cap")?;
+            let revoke: Function = cap.get("revoke")?;
+            revoke.call::<u64>((owner.to_string(), capability.to_string()))
+        })
+    }
+
+    /// Effective capability check for an owner (trusted owners always true).
+    pub fn has_capability(&self, owner: &str, capability: &str) -> anyhow::Result<bool> {
+        let arang: Table = self.lua.globals().get("arang").map_err(lua_error)?;
+        let cap: Table = arang.get("cap").map_err(lua_error)?;
+        let has: Function = cap.get("has").map_err(lua_error)?;
+        has.call::<bool>((owner.to_string(), capability.to_string()))
+            .map_err(lua_error)
+    }
+
     // ------------------------------------------------------------------- eval
 
     pub fn eval(&mut self, code: &str) -> anyhow::Result<()> {
         if let Err(error) = self.exec(code, "@arang/command") {
+            let message = error.to_string();
+            self.record_error(message.clone());
+            return Err(anyhow!(message));
+        }
+        Ok(())
+    }
+
+    /// Evaluate code with an explicit owner, restoring the previous owner even
+    /// when the chunk fails. Used for plugin lifecycle and capability tests.
+    pub fn eval_as(&mut self, owner: &str, code: &str) -> anyhow::Result<()> {
+        if let Err(error) = self.exec_as(owner, code, "@arang/command") {
             let message = error.to_string();
             self.record_error(message.clone());
             return Err(anyhow!(message));
