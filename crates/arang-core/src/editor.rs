@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::buffer::{Buffer, Cursor};
 use crate::pal::{Clock, Fs, StdClock, StdFs};
+use crate::transaction::CommitKind;
 use crate::value::Value;
 use crate::{Error, Result};
 
@@ -409,10 +410,35 @@ impl Editor {
         let buffer = self.resolve_mut(id)?;
         let line = line.min(buffer.line_count() - 1);
         let text = text.replace(['\n', '\r'], " ");
-        let start = Cursor::new(line, 0);
-        let end = Cursor::new(line, buffer.line_char_len(line));
-        buffer.delete_range(start, end, now_ms);
-        buffer.insert_at(start, &text, now_ms);
+        let start_char = buffer.cursor_to_char(Cursor::new(line, 0));
+        let len = buffer.line_char_len(line);
+        {
+            let mut tx = buffer.begin_transaction(CommitKind::Command, now_ms);
+            tx.replace(start_char, len, &text)?;
+            tx.commit()?;
+        }
+        self.touch();
+        Ok(())
+    }
+
+    pub fn begin_buffer_transaction(&mut self, id: Option<u64>, kind: CommitKind) -> Result<()> {
+        let now_ms = self.clock.now_ms();
+        let buffer = self.resolve_mut(id)?;
+        buffer.begin_group(kind, now_ms)
+    }
+
+    pub fn commit_buffer_transaction(&mut self, id: Option<u64>) -> Result<Option<u64>> {
+        let buffer = self.resolve_mut(id)?;
+        let id = buffer.commit_group()?;
+        if id.is_some() {
+            self.touch();
+        }
+        Ok(id)
+    }
+
+    pub fn abort_buffer_transaction(&mut self, id: Option<u64>) -> Result<()> {
+        let buffer = self.resolve_mut(id)?;
+        buffer.abort_group()?;
         self.touch();
         Ok(())
     }
@@ -767,5 +793,44 @@ mod tests {
     fn focus_unknown_buffer_is_noop() {
         let mut editor = Editor::new();
         assert!(!editor.focus(999));
+    }
+
+    #[test]
+    fn set_line_is_one_undo_step() {
+        let mut editor = Editor::new();
+        let id = editor.active_id();
+        editor.insert_text(Some(id), "abc").unwrap();
+        // insert_text "abc" may coalesce as typing; force a boundary
+        editor.insert_text(Some(id), "\n").unwrap();
+        // buffer is "abc\n", cursor on line 1
+        editor.set_line(Some(id), 0, "xyz").unwrap();
+        assert_eq!(editor.text(Some(id)).unwrap(), "xyz\n");
+        assert!(editor.undo(Some(id)).unwrap());
+        assert_eq!(editor.text(Some(id)).unwrap(), "abc\n");
+    }
+
+    #[test]
+    fn set_line_undo_with_fake_clock() {
+        use crate::pal::Clock;
+        use std::cell::Cell;
+
+        struct FakeClock(Cell<u64>);
+        impl Clock for FakeClock {
+            fn now_ms(&self) -> u64 {
+                self.0.get()
+            }
+        }
+
+        let mut editor = Editor::with(
+            std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+            Box::new(crate::pal::StdFs),
+            Box::new(FakeClock(Cell::new(100))),
+        );
+        let id = editor.active_id();
+        editor.replace_text(Some(id), "hello").unwrap();
+        editor.set_line(Some(id), 0, "world").unwrap();
+        assert_eq!(editor.text(Some(id)).unwrap(), "world");
+        assert!(editor.undo(Some(id)).unwrap());
+        assert_eq!(editor.text(Some(id)).unwrap(), "hello");
     }
 }

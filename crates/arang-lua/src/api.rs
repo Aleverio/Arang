@@ -693,6 +693,59 @@ fn buffer_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
         })?,
     )?;
 
+    let s = shared.clone();
+    table.set(
+        "transaction",
+        lua.create_function(move |_, (func, opts): (Function, Option<Table>)| {
+            let kind = if let Some(opts) = opts {
+                match opts.get::<Option<String>>("kind")?.as_deref() {
+                    Some("typing") => arang_core::transaction::CommitKind::Typing,
+                    Some("command") | None => arang_core::transaction::CommitKind::Command,
+                    Some("programmatic") => arang_core::transaction::CommitKind::Programmatic,
+                    Some("checkpoint") => arang_core::transaction::CommitKind::Checkpoint,
+                    Some(other) => {
+                        return Err(runtime_error(format!("unknown transaction kind: {other}")))
+                    }
+                }
+            } else {
+                arang_core::transaction::CommitKind::Command
+            };
+
+            let active = {
+                let editor = s.editor.borrow();
+                let id = editor.active_id();
+                editor
+                    .buffer(id)
+                    .map(|b| b.has_active_group())
+                    .unwrap_or(false)
+            };
+            if active {
+                func.call::<()>(())?;
+                return Ok(Value::Nil);
+            }
+
+            s.editor
+                .borrow_mut()
+                .begin_buffer_transaction(None, kind)
+                .map_err(core_err)?;
+            let call_result: mlua::Result<()> = func.call(());
+            match call_result {
+                Ok(()) => {
+                    let id = s
+                        .editor
+                        .borrow_mut()
+                        .commit_buffer_transaction(None)
+                        .map_err(core_err)?;
+                    Ok(id.map(|id| Value::Integer(id as i64)).unwrap_or(Value::Nil))
+                }
+                Err(err) => {
+                    let _ = s.editor.borrow_mut().abort_buffer_transaction(None);
+                    Err(err)
+                }
+            }
+        })?,
+    )?;
+
     Ok(table)
 }
 

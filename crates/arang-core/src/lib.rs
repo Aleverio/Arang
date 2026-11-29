@@ -11,6 +11,7 @@ pub mod error;
 pub mod keymap;
 pub mod pal;
 pub mod style;
+pub mod transaction;
 pub mod util;
 pub mod value;
 pub mod view;
@@ -24,5 +25,8 @@ pub use pal::{
     Terminal,
 };
 pub use style::{ColorSpec, StyleSpec};
+pub use transaction::{
+    AppliedOperation, Commit, CommitId, CommitKind, History, Operation, Snapshot, Tick, Transaction,
+};
 pub use value::Value;
 pub use view::*;

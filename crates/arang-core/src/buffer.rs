@@ -1,10 +1,12 @@
-//! Text buffers with cursor, viewport and a snapshot based undo history.
+//! Text buffers with cursor, viewport and an inverse-operation undo history.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ropey::Rope;
 
 use crate::pal::{Fs, StdFs};
+use crate::transaction::{AppliedOperation, Commit, CommitKind, History, Operation};
 use crate::util::{display_col, number_width};
 use crate::{Error, Result};
 
@@ -30,22 +32,16 @@ pub struct Scroll {
     pub left: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EditKind {
-    Insert,
-    Delete,
-    Other,
-}
-
-#[derive(Clone)]
-struct Snapshot {
-    rope: Rope,
-    cursor: Cursor,
-    modified: bool,
-}
-
 const HISTORY_LIMIT: usize = 500;
 const COALESCE_MS: u64 = 400;
+
+struct ActiveGroup {
+    kind: CommitKind,
+    tick: u64,
+    ops: Vec<AppliedOperation>,
+    cursor_before: Cursor,
+    modified_before: bool,
+}
 
 pub struct Buffer {
     pub id: u64,
@@ -59,11 +55,8 @@ pub struct Buffer {
     /// Monotonic counter bumped on every content edit. Used by the host to
     /// emit `buffer:change` once per input, without firing on cursor moves.
     pub version: u64,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
-    last_kind: Option<EditKind>,
-    /// Last edit time in milliseconds (from the injected `Clock`).
-    last_edit: Option<u64>,
+    history: History,
+    active_group: Option<ActiveGroup>,
 }
 
 impl Buffer {
@@ -86,10 +79,8 @@ impl Buffer {
             scroll: Scroll::default(),
             modified: false,
             version: 0,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            last_kind: None,
-            last_edit: None,
+            history: History::new(HISTORY_LIMIT, COALESCE_MS),
+            active_group: None,
         }
     }
 
@@ -171,10 +162,25 @@ impl Buffer {
     // ----------------------------------------------------------------- edits
 
     pub fn replace_text(&mut self, text: &str, now_ms: u64) {
-        self.push_history(EditKind::Other, now_ms);
-        self.rope = Rope::from_str(&normalize_newlines(text));
+        let text = normalize_newlines(text);
+        let current = self.rope.to_string();
+        if current == text {
+            return;
+        }
+        let cursor_before = self.cursor;
+        let modified_before = self.modified;
+        let inverse_text: Arc<str> = Arc::from(current);
+        let forward_text: Arc<str> = Arc::from(text.as_str());
+        self.rope = Rope::from_str(&text);
         self.cursor = self.clamp_cursor(self.cursor);
         self.modified = true;
+        let op = AppliedOperation {
+            forward: Operation::SetText { text: forward_text },
+            inverse: Operation::SetText { text: inverse_text },
+            cursor_before,
+            cursor_after: self.cursor,
+        };
+        self.commit_single(op, CommitKind::Command, now_ms, modified_before);
     }
 
     pub fn insert_text(&mut self, text: &str, now_ms: u64) {
@@ -186,16 +192,31 @@ impl Buffer {
         if text.is_empty() {
             return;
         }
-        let kind = if text.contains('\n') {
-            EditKind::Other
-        } else {
-            EditKind::Insert
-        };
-        self.push_history(kind, now_ms);
-        let index = self.cursor_to_char(at);
-        self.rope.insert(index, &text);
-        self.cursor = self.char_to_cursor(index + text.chars().count());
+        let cursor_before = self.cursor;
+        let modified_before = self.modified;
+        let at_char = self.cursor_to_char(at);
+        let char_len = text.chars().count();
+        self.rope.insert(at_char, &text);
+        self.cursor = self.char_to_cursor(at_char + char_len);
         self.modified = true;
+        let kind = if text.contains('\n') {
+            CommitKind::Command
+        } else {
+            CommitKind::Typing
+        };
+        let op = AppliedOperation {
+            forward: Operation::Insert {
+                at: at_char,
+                text: Arc::from(text.as_str()),
+            },
+            inverse: Operation::Delete {
+                at: at_char,
+                len: char_len,
+            },
+            cursor_before,
+            cursor_after: self.cursor,
+        };
+        self.commit_single(op, kind, now_ms, modified_before);
     }
 
     /// Delete the range `start..end` (order does not matter) and return it.
@@ -210,16 +231,31 @@ impl Buffer {
         if start_index == end_index {
             return String::new();
         }
+        let cursor_before = self.cursor;
+        let modified_before = self.modified;
         let removed = self.rope.slice(start_index..end_index).to_string();
-        let kind = if removed.contains('\n') {
-            EditKind::Other
-        } else {
-            EditKind::Delete
-        };
-        self.push_history(kind, now_ms);
+        let removed_len = end_index - start_index;
         self.rope.remove(start_index..end_index);
         self.cursor = self.char_to_cursor(start_index);
         self.modified = true;
+        let kind = if removed.contains('\n') {
+            CommitKind::Command
+        } else {
+            CommitKind::Typing
+        };
+        let op = AppliedOperation {
+            forward: Operation::Delete {
+                at: start_index,
+                len: removed_len,
+            },
+            inverse: Operation::Insert {
+                at: start_index,
+                text: Arc::from(removed.as_str()),
+            },
+            cursor_before,
+            cursor_after: self.cursor,
+        };
+        self.commit_single(op, kind, now_ms, modified_before);
         removed
     }
 
@@ -257,7 +293,7 @@ impl Buffer {
             self.char_to_cursor(self.rope.len_chars())
         };
         if start == end {
-            if count > 1 {
+            if count > 1 && line > 0 {
                 let previous_len = self.line_char_len(line - 1);
                 self.delete_range(
                     Cursor::new(line - 1, previous_len),
@@ -270,63 +306,290 @@ impl Buffer {
         self.delete_range(start, end, now_ms);
     }
 
-    // ---------------------------------------------------------------- history
+    // ------------------------------------------------------------ transaction
 
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            rope: self.rope.clone(),
-            cursor: self.cursor,
-            modified: self.modified,
+    fn commit_single(
+        &mut self,
+        op: AppliedOperation,
+        kind: CommitKind,
+        tick: u64,
+        modified_before: bool,
+    ) {
+        if let Some(group) = self.active_group.as_mut() {
+            group.ops.push(op);
+            return;
         }
+        self.version = self.version.wrapping_add(1);
+        let commit = Commit {
+            id: 0,
+            kind,
+            ops: vec![op.clone()],
+            cursor_before: op.cursor_before,
+            cursor_after: op.cursor_after,
+            modified_before,
+            modified_after: self.modified,
+            tick,
+        };
+        self.history.push_commit(commit);
     }
 
-    fn push_history(&mut self, kind: EditKind, now_ms: u64) {
+    /// Push a pre-built commit (used by `Transaction`). Bumps version once.
+    pub fn push_commit(&mut self, mut commit: Commit) -> u64 {
+        if let Some(group) = self.active_group.as_mut() {
+            group.ops.append(&mut commit.ops);
+            return 0;
+        }
         self.version = self.version.wrapping_add(1);
-        let coalesce = self.last_kind == Some(kind)
-            && kind != EditKind::Other
-            && self
-                .last_edit
-                .is_some_and(|last| now_ms.saturating_sub(last) < COALESCE_MS);
-        if !coalesce {
-            self.undo.push(self.snapshot());
-            if self.undo.len() > HISTORY_LIMIT {
-                self.undo.remove(0);
+        self.history.push_commit(commit);
+        self.history.last_commit_id().unwrap_or(0)
+    }
+
+    /// Apply an insert without recording history. Used by `Transaction`.
+    pub fn apply_insert_op(&mut self, at: usize, text: &str) -> Result<AppliedOperation> {
+        let text = normalize_newlines(text);
+        let cursor_before = self.cursor;
+        let at = at.min(self.rope.len_chars());
+        let char_len = text.chars().count();
+        if char_len == 0 {
+            return Ok(AppliedOperation {
+                forward: Operation::Insert {
+                    at,
+                    text: Arc::from(""),
+                },
+                inverse: Operation::Delete { at, len: 0 },
+                cursor_before,
+                cursor_after: self.cursor,
+            });
+        }
+        self.rope.insert(at, &text);
+        self.cursor = self.char_to_cursor(at + char_len);
+        self.modified = true;
+        Ok(AppliedOperation {
+            forward: Operation::Insert {
+                at,
+                text: Arc::from(text.as_str()),
+            },
+            inverse: Operation::Delete { at, len: char_len },
+            cursor_before,
+            cursor_after: self.cursor,
+        })
+    }
+
+    /// Apply a delete without recording history. Used by `Transaction`.
+    pub fn apply_delete_op(&mut self, at: usize, len: usize) -> Result<(AppliedOperation, String)> {
+        let cursor_before = self.cursor;
+        let at = at.min(self.rope.len_chars());
+        let end = at.saturating_add(len).min(self.rope.len_chars());
+        let len = end.saturating_sub(at);
+        if len == 0 {
+            return Ok((
+                AppliedOperation {
+                    forward: Operation::Delete { at, len: 0 },
+                    inverse: Operation::Insert {
+                        at,
+                        text: Arc::from(""),
+                    },
+                    cursor_before,
+                    cursor_after: self.cursor,
+                },
+                String::new(),
+            ));
+        }
+        let removed = self.rope.slice(at..end).to_string();
+        self.rope.remove(at..end);
+        self.cursor = self.char_to_cursor(at);
+        self.modified = true;
+        Ok((
+            AppliedOperation {
+                forward: Operation::Delete { at, len },
+                inverse: Operation::Insert {
+                    at,
+                    text: Arc::from(removed.as_str()),
+                },
+                cursor_before,
+                cursor_after: self.cursor,
+            },
+            removed,
+        ))
+    }
+
+    /// Apply a replace without recording history. Used by `Transaction`.
+    pub fn apply_replace_op(
+        &mut self,
+        at: usize,
+        len: usize,
+        text: &str,
+    ) -> Result<(AppliedOperation, String)> {
+        let text = normalize_newlines(text);
+        let cursor_before = self.cursor;
+        let at = at.min(self.rope.len_chars());
+        let end = at.saturating_add(len).min(self.rope.len_chars());
+        let len = end.saturating_sub(at);
+        let removed = if len == 0 {
+            String::new()
+        } else {
+            self.rope.slice(at..end).to_string()
+        };
+        if len > 0 {
+            self.rope.remove(at..end);
+        }
+        let char_len = text.chars().count();
+        if char_len > 0 {
+            self.rope.insert(at, &text);
+        }
+        self.cursor = self.char_to_cursor(at + char_len);
+        self.modified = true;
+        Ok((
+            AppliedOperation {
+                forward: Operation::Replace {
+                    at,
+                    len,
+                    text: Arc::from(text.as_str()),
+                },
+                inverse: Operation::Replace {
+                    at,
+                    len: char_len,
+                    text: Arc::from(removed.as_str()),
+                },
+                cursor_before,
+                cursor_after: self.cursor,
+            },
+            removed,
+        ))
+    }
+
+    /// Apply an inverse/forward operation directly. Used by undo/redo/rollback.
+    pub fn apply_inverse(&mut self, op: &Operation) -> Result<()> {
+        match op {
+            Operation::Insert { at, text } => {
+                let at = (*at).min(self.rope.len_chars());
+                let text = normalize_newlines(text);
+                if !text.is_empty() {
+                    self.rope.insert(at, &text);
+                }
+            }
+            Operation::Delete { at, len } => {
+                let at = (*at).min(self.rope.len_chars());
+                let end = at.saturating_add(*len).min(self.rope.len_chars());
+                if end > at {
+                    self.rope.remove(at..end);
+                }
+            }
+            Operation::Replace { at, len, text } => {
+                let at = (*at).min(self.rope.len_chars());
+                let end = at.saturating_add(*len).min(self.rope.len_chars());
+                if end > at {
+                    self.rope.remove(at..end);
+                }
+                let text = normalize_newlines(text);
+                if !text.is_empty() {
+                    self.rope.insert(at, &text);
+                }
+            }
+            Operation::SetText { text } => {
+                self.rope = Rope::from_str(&normalize_newlines(text));
             }
         }
-        self.redo.clear();
-        self.last_kind = Some(kind);
-        self.last_edit = Some(now_ms);
+        Ok(())
     }
 
-    fn restore(&mut self, snapshot: Snapshot) {
-        self.rope = snapshot.rope;
-        self.cursor = self.clamp_cursor(snapshot.cursor);
-        self.modified = snapshot.modified;
-        self.version = self.version.wrapping_add(1);
-        self.last_kind = None;
-        self.last_edit = None;
+    // ---------------------------------------------------------------- history
+
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    pub fn history_mut(&mut self) -> &mut History {
+        &mut self.history
+    }
+
+    pub fn begin_transaction(
+        &mut self,
+        kind: CommitKind,
+        tick: u64,
+    ) -> crate::transaction::Transaction<'_> {
+        crate::transaction::Transaction::new(self, kind, tick)
+    }
+
+    pub fn begin_group(&mut self, kind: CommitKind, tick: u64) -> Result<()> {
+        if self.active_group.is_some() {
+            return Err(Error::msg("transaction already active"));
+        }
+        self.active_group = Some(ActiveGroup {
+            kind,
+            tick,
+            ops: Vec::new(),
+            cursor_before: self.cursor,
+            modified_before: self.modified,
+        });
+        Ok(())
+    }
+
+    pub fn commit_group(&mut self) -> Result<Option<u64>> {
+        let Some(group) = self.active_group.take() else {
+            return Err(Error::msg("no active transaction"));
+        };
+        if group.ops.is_empty() {
+            return Ok(None);
+        }
+        let cursor_after = self.cursor;
+        let modified_after = self.modified;
+        let commit = Commit {
+            id: 0,
+            kind: group.kind,
+            ops: group.ops,
+            cursor_before: group.cursor_before,
+            cursor_after,
+            modified_before: group.modified_before,
+            modified_after,
+            tick: group.tick,
+        };
+        let id = self.push_commit(commit);
+        Ok(Some(id))
+    }
+
+    pub fn abort_group(&mut self) -> Result<()> {
+        let Some(group) = self.active_group.take() else {
+            return Err(Error::msg("no active transaction"));
+        };
+        for op in group.ops.iter().rev() {
+            let _ = self.apply_inverse(&op.inverse);
+        }
+        self.cursor = self.clamp_cursor(group.cursor_before);
+        self.modified = group.modified_before;
+        Ok(())
+    }
+
+    pub fn has_active_group(&self) -> bool {
+        self.active_group.is_some()
     }
 
     pub fn undo(&mut self) -> bool {
-        match self.undo.pop() {
-            Some(snapshot) => {
-                self.redo.push(self.snapshot());
-                self.restore(snapshot);
-                true
-            }
-            None => false,
+        let Some(commit) = self.history.pop_undo() else {
+            return false;
+        };
+        for op in commit.ops.iter().rev() {
+            let _ = self.apply_inverse(&op.inverse);
         }
+        self.cursor = self.clamp_cursor(commit.cursor_before);
+        self.modified = commit.modified_before;
+        self.version = self.version.wrapping_add(1);
+        self.history.push_redo(commit);
+        true
     }
 
     pub fn redo(&mut self) -> bool {
-        match self.redo.pop() {
-            Some(snapshot) => {
-                self.undo.push(self.snapshot());
-                self.restore(snapshot);
-                true
-            }
-            None => false,
+        let Some(commit) = self.history.pop_redo() else {
+            return false;
+        };
+        for op in commit.ops.iter() {
+            let _ = self.apply_inverse(&op.forward);
         }
+        self.cursor = self.clamp_cursor(commit.cursor_after);
+        self.modified = commit.modified_after;
+        self.version = self.version.wrapping_add(1);
+        self.history.push_undo(commit);
+        true
     }
 
     // ------------------------------------------------------------------- view
@@ -408,8 +671,7 @@ impl Buffer {
         self.rope = Rope::from_str(&normalize_newlines(text));
         self.cursor = self.clamp_cursor(self.cursor);
         self.modified = false;
-        self.undo.clear();
-        self.redo.clear();
+        self.history.clear();
     }
 }
 
@@ -461,6 +723,32 @@ pub fn detect_filetype(path: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pal::Clock;
+    use std::cell::Cell;
+
+    struct FakeClock {
+        now: Cell<u64>,
+    }
+
+    impl FakeClock {
+        fn new(start: u64) -> Self {
+            Self {
+                now: Cell::new(start),
+            }
+        }
+        fn advance(&self, ms: u64) {
+            self.now.set(self.now.get() + ms);
+        }
+        fn now_ms(&self) -> u64 {
+            self.now.get()
+        }
+    }
+
+    impl Clock for FakeClock {
+        fn now_ms(&self) -> u64 {
+            FakeClock::now_ms(self)
+        }
+    }
 
     #[test]
     fn insert_and_cursor() {
@@ -520,5 +808,74 @@ mod tests {
     fn display_name_and_filetype() {
         assert_eq!(detect_filetype(Path::new("x.rs")), Some("rust"));
         assert_eq!(display_name(Path::new("/tmp/a.txt")), "a.txt");
+    }
+
+    #[test]
+    fn coalescing_uses_fake_clock() {
+        let clock = FakeClock::new(0);
+        let mut buffer = Buffer::new(1);
+        buffer.insert_text("a", clock.now_ms());
+        clock.advance(100);
+        buffer.insert_text("b", clock.now_ms());
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "");
+
+        let clock = FakeClock::new(0);
+        let mut buffer = Buffer::new(1);
+        buffer.insert_text("a", clock.now_ms());
+        clock.advance(500);
+        buffer.insert_text("b", clock.now_ms());
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "a");
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "");
+    }
+
+    #[test]
+    fn history_limit_and_redo_behavior() {
+        let mut buffer = Buffer::new(1);
+        for i in 0..501u64 {
+            // Use Command-kind edits (newline) or spaced ticks to avoid coalescing; easier: replace_text? No, replace_text is Command.
+            // Use insert_at with newlines to force Command kind.
+            buffer.insert_at(Cursor::new(0, 0), "\n", i * 1000);
+        }
+        // 501 commits, limit 500 -> oldest evicted
+        assert_eq!(buffer.history().undo_len(), 500);
+        // undo all 500 should work
+        for _ in 0..500 {
+            assert!(buffer.undo());
+        }
+        assert!(!buffer.undo());
+        // redo should work and also be bounded by behavior
+        for _ in 0..500 {
+            assert!(buffer.redo());
+        }
+        assert!(!buffer.redo());
+    }
+
+    #[test]
+    fn redo_cleared_on_new_edit() {
+        let mut buffer = Buffer::from_text(1, "t", "abc");
+        buffer.delete_range(Cursor::new(0, 0), Cursor::new(0, 1), 0);
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "abc");
+        buffer.insert_text("z", 1000);
+        assert!(!buffer.redo());
+    }
+
+    #[test]
+    fn transaction_groups_into_one_commit() {
+        let mut buffer = Buffer::from_text(1, "t", "abc");
+        let tick = 0;
+        {
+            let mut tx = buffer.begin_transaction(CommitKind::Command, tick);
+            tx.delete(0, 3).unwrap();
+            tx.insert(0, "xyz").unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(buffer.text(), "xyz");
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "abc");
+        assert!(!buffer.undo());
     }
 }

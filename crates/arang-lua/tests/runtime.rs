@@ -172,3 +172,37 @@ fn config_file_is_loaded() {
     let _ = fs::remove_file(directory.join("init.lua"));
     let _ = fs::remove_dir(&directory);
 }
+
+#[test]
+fn buffer_transaction_groups_edits() {
+    let mut host = host();
+    set_lines(&mut host, &["abc"]);
+    host.eval(
+        r#"
+        arang.buffer.transaction(function()
+            arang.buffer.set_line(1, "xyz")
+            arang.buffer.insert_at(1, 4, "!")
+        end)
+    "#,
+    )
+    .expect("transaction");
+    assert_eq!(lines(&host), vec!["xyz!".to_string()]);
+    keys(&mut host, &["u"]);
+    assert_eq!(lines(&host), vec!["abc".to_string()]);
+}
+
+#[test]
+fn buffer_transaction_error_rolls_back() {
+    let mut host = host();
+    set_lines(&mut host, &["abc"]);
+    let err = host.eval(
+        r#"
+        arang.buffer.transaction(function()
+            arang.buffer.set_line(1, "xyz")
+            error("boom")
+        end)
+    "#,
+    );
+    assert!(err.is_err());
+    assert_eq!(lines(&host), vec!["abc".to_string()]);
+}
