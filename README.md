@@ -1,26 +1,37 @@
 # Arang
 
-Arang is a terminal text editor with a small Rust kernel and a Lua-driven runtime. Modes, keymaps, commands, UI, syntax highlighting, and extensions live in replaceable Lua, so the editor can be reshaped without changing the core.
+Arang is a modular code editor. The kernel is Rust, the runtime is Lua, and the first interface is a Ratatui terminal UI. Install it and start coding immediately; replace or extend any layer later.
 
-Binaries: `ar` (aliases: `arg`, `arang`).
+**Arang is a code editor first.** The ecosystem is a possibility created by the architecture, not the product itself.
+
+## What Arang is
+
+- **Editor first**: buffers, cursor, undo/redo, keymaps, prompts, selection, events, and a usable default workflow ship out of the box.
+- **Lua-driven**: modes, `:` commands, search, statusline, picker, syntax highlighting, configuration, and plugins live in `runtime/`.
+- **Portable core**: `arang-core` has no Lua, Ratatui, or host-specific UI dependency.
+- **Replaceable**: override the runtime, bind keys, register commands, install UI hooks, or load manifest-backed modules.
+- **Open by design**: official components are references, not mandates. Community runtimes, frontends, registries, and distributions are equally valid.
+- **No forced center**: Arang is not an OS, not a package manager, and not a universal framework.
+- **Proven, not claimed**: component reuse is backed by tests and benchmarks, not architecture diagrams.
 
 ## Philosophy
 
-- **Minimal kernel**: the core provides buffers, cursor, undo/redo, key sequences, prompts, selection, options, and events.
-- **Lua-first**: normal/insert/visual mode, `:` commands, search, statusline, picker, and syntax highlighting are implemented in `runtime/`.
-- **Replaceable**: users can override the runtime, bind their own keys, register commands, install UI hooks, or write plugins.
+- **Freedom by Architecture** — Arang provides the foundation; users decide how to use it.
+- **Maximum Capability, Minimum Default** — the editor can do a lot without enabling everything by default.
+- **Community Determines Possibilities** — implementations may come from the project or from anyone else.
+- **Build an Editor. Architect an Ecosystem.** — the product is a working editor; the architecture leaves room for more.
 
-## Build
+## Current status
+
+Roadmap phases 0–6 are implemented in this repository: architecture audit, kernel foundation, runtime integration, usable editor, developer ecosystem, portability, and stabilization. The latest release is `v0.1.21`. Run `bash scripts/stability-check.sh` for the full gate: formatting, workspace tests, benchmark, and whitespace.
+
+## Build and run
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo build --workspace
 cargo test --workspace
-```
 
-## Run
-
-```bash
 ./target/debug/ar
 ./target/debug/ar file.txt
 ./target/debug/ar +10 file.txt
@@ -28,42 +39,35 @@ cargo test --workspace
 ./target/debug/ar --headless --no-config -c 'arang.editor.message("hi", "info")'
 ```
 
-Important options:
+Binaries: `ar` (aliases `arg` and `arang`). All three run the same code.
 
-- `-c, --cmd <LUA>`: run a Lua snippet after config, before opening files.
-- `--runtime <DIR>`: use a custom runtime directory instead of the embedded one.
-- `--config <FILE>`: use a specific init file.
-- `--no-config`: do not load user config.
-- `--project-config`: allow loading `./.arang/init.lua`.
-- `--no-plugins`: do not auto-load `<config>/plugins/*.lua`.
-- `--check`: load runtime/config, report errors, then exit.
-- `--profile <NAME>`: select `full` (default), `minimal`, `lightweight`, `embedded`, or `development`; `ARANG_PROFILE` is used when the flag is absent.
-- `--headless`: load everything without starting the TUI.
-- `--init`: create a starter user config.
-- `--dump-runtime [DIR]`: write the embedded runtime to disk.
-- `--update`: check and install the latest release from GitHub Releases.
-- `--check-update`: check for updates without installing.
+Options:
 
-## Default runtime
+- `-c, --cmd <LUA>` — run a Lua snippet after config, before opening files.
+- `--runtime <DIR>` — use a custom runtime instead of the embedded one.
+- `--config <FILE>` — use a specific init file.
+- `--no-config`, `--project-config`, `--no-plugins` — control what loads at startup.
+- `--check` — load runtime and config, report errors, exit.
+- `--profile <NAME>` — `full` (default), `minimal`, `lightweight`, `embedded`, or `development`; `ARANG_PROFILE` is used when the flag is absent.
+- `--headless` — load everything without starting the TUI.
+- `--init` — create a starter user config.
+- `--dump-runtime [DIR]` — write the embedded runtime to disk.
+- `--update`, `--check-update` — install or check the latest GitHub Release.
 
-The default runtime lives in `runtime/` and is embedded into the binary at build time. At startup, it is extracted to a content-hashed cache directory (`$XDG_CACHE_HOME/arang/runtime/<hash>`).
+## Runtime and config
 
-Runtime structure:
+The default runtime is embedded into the binary and extracted to `$XDG_CACHE_HOME/arang/runtime/<hash>` at startup.
 
-- `runtime/init.lua`: runtime entry point.
-- `runtime/arang/mode.lua`: modal editing, operators, visual mode, commands.
-- `runtime/arang/ui.lua`: statusline/cmdline.
-- `runtime/arang/syntax.lua`: simple per-line tokenizer + rule API.
-- `runtime/arang/picker.lua`: file picker overlay.
-- `runtime/arang/welcome.lua`: welcome screen.
-- `runtime/arang/util.lua`: helpers.
+- `runtime/init.lua` — entry point.
+- `runtime/arang/mode.lua` — modal editing, operators, visual mode, commands.
+- `runtime/arang/ui.lua` — statusline and cmdline.
+- `runtime/arang/syntax.lua` — per-line tokenizer and rule API.
+- `runtime/arang/picker.lua` — file picker overlay.
+- `runtime/arang/welcome.lua`, `runtime/arang/util.lua` — welcome screen and helpers.
 
-## User config
-
-Default config: `$XDG_CONFIG_HOME/arang/init.lua` (or `~/.config/arang/init.lua`).
+User config: `$XDG_CONFIG_HOME/arang/init.lua` (or `~/.config/arang/init.lua`).
 
 ```lua
--- ~/.config/arang/init.lua
 arang.editor.option("tab_width", 2)
 arang.editor.option("relative_numbers", true)
 
@@ -73,11 +77,9 @@ end)
 arang.key.bind("normal", "Space h", "hello")
 ```
 
-Plugins are auto-loaded from `$XDG_CONFIG_HOME/arang/plugins/*.lua`.
+Plugins auto-load from `$XDG_CONFIG_HOME/arang/plugins/*.lua`.
 
 ## File workflow
-
-The default runtime exposes the usual editor commands through `:`:
 
 ```text
 :e <path>       open a file (new files are created on save)
@@ -91,42 +93,25 @@ The default runtime exposes the usual editor commands through `:`:
 :q[!] / :qa[!]  quit; ! discards unsaved changes
 ```
 
-Run `:help` inside Arang for the key and command summary.
+Run `:help` inside Arang for the full key and command summary.
 
-## Developer ecosystem
+## Extensions
 
-Extensions can be described with the interoperable `arang-module.toml` manifest
-(`docs/specifications/module-manifest-v0.md`). The host validates the manifest,
-grants only requested capabilities, and drives the lifecycle through
-`arang.module.load/activate/suspend/resume/unload`. Old `plugins/*.lua` files
-without a manifest keep loading through the legacy path. See `docs/API.md` for
-the `arang.module` API.
-
-## Update
-
-Arang can update itself from GitHub Releases:
-
-```bash
-ar --check-update   # check whether a new version is available
-ar --update         # download and install the latest version
-# or
-ar update
-```
-
-The updater selects the asset matching the current platform/architecture (`x86_64/aarch64`, Linux gnu/musl, macOS Intel/Apple Silicon, Windows MSVC). Pushing a new `version` in `Cargo.toml` to `main` automatically creates the matching `vX.Y.Z` tag after tests pass, then builds all bundles and publishes a GitHub Release in the same workflow run; manual `v*` tags are still supported. Humans only need to inspect the workflow if a job fails.
+- `arang.module` loads manifest-backed modules and drives `load → activate → suspend → resume → unload`. Capabilities are granted only when requested. Legacy `plugins/*.lua` files keep working.
+- Manifest format and limits: `docs/specifications/module-manifest-v0.md`.
+- Lua API: `docs/API.md`. API tiers and deprecation policy: `docs/architecture/api-stability.md`.
+- Runtime and build profiles: `docs/architecture/portability-and-profiles.md`.
 
 ## Architecture
 
-- `arang-core`: editor kernel (ropey buffers, cursor, scroll, undo/redo, keymaps, prompts, selection, options).
-- `arang-lua`: mlua host, `arang.*` API, hooks/UI render data, runtime/config/plugin loading.
-- `arang-tui`: crossterm input, ratatui rendering, event loop.
-- `arang`: CLI + embedded runtime + `ar/arg/arang` binaries.
-- `runtime/`: default Lua behavior.
+- `arang-core` — portable kernel: text engine, buffers, cursor, undo/redo, keymaps, events, commands, module and profile contracts.
+- `arang-platform` — filesystem, clock, input, and terminal adapters.
+- `arang-lua` — Lua host, `arang.*` API, hooks, render data, runtime/config/plugin loading.
+- `arang-tui` — Ratatui rendering, crossterm input, event loop.
+- `arang` — CLI, embedded runtime, `ar/arg/arang` binaries, self-update.
+- `runtime/` — default Lua behavior.
 
-Build and runtime profiles are documented in
-`docs/architecture/portability-and-profiles.md`. API tiers are defined in
-`docs/architecture/api-stability.md`; run `bash scripts/stability-check.sh` for
-the full release gate (formatting, tests, benchmark, whitespace).
+See `docs/architecture/adr-0001-layer-boundaries.md` for the layer boundary decision.
 
 ## License
 
