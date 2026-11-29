@@ -8,7 +8,7 @@ use crate::buffer::{Buffer, Cursor};
 use crate::pal::{Clock, Fs, StdClock, StdFs};
 use crate::transaction::CommitKind;
 use crate::value::Value;
-use crate::{Error, Result};
+use crate::{Error, ResourceBudget, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageLevel {
@@ -57,6 +57,7 @@ pub struct Editor {
     pub last_search: Option<String>,
     fs: Box<dyn Fs>,
     clock: Box<dyn Clock>,
+    budget: ResourceBudget,
 }
 
 impl Editor {
@@ -92,9 +93,37 @@ impl Editor {
             last_search: None,
             fs,
             clock,
+            budget: ResourceBudget::default(),
         };
         editor.new_buffer(None);
         editor
+    }
+
+    /// Apply a resource budget from the active build profile. Existing
+    /// buffers receive the new history limit; no buffer is evicted.
+    pub fn set_budget(&mut self, budget: ResourceBudget) {
+        self.budget = budget;
+        for buffer in &mut self.buffers {
+            buffer.set_history_limit(budget.history_limit);
+        }
+    }
+
+    pub fn budget(&self) -> ResourceBudget {
+        self.budget
+    }
+
+    fn ensure_buffer_capacity(&self) -> Result<()> {
+        if self.buffers.len() >= self.budget.max_buffers {
+            return Err(Error::invalid(format!(
+                "resource budget: at most {} buffers for this profile",
+                self.budget.max_buffers
+            )));
+        }
+        Ok(())
+    }
+
+    fn budget_new_buffer(&self, buffer: &mut Buffer) {
+        buffer.set_history_limit(self.budget.history_limit);
     }
 
     pub fn revision(&self) -> u64 {
@@ -189,12 +218,23 @@ impl Editor {
     }
 
     pub fn new_buffer(&mut self, name: Option<String>) -> u64 {
+        if self.buffers.len() >= self.budget.max_buffers {
+            self.set_message(
+                format!(
+                    "resource budget: at most {} buffers for this profile",
+                    self.budget.max_buffers
+                ),
+                MessageLevel::Warn,
+            );
+            return self.active_id();
+        }
         let id = self.next_id;
         self.next_id += 1;
-        let buffer = match name {
+        let mut buffer = match name {
             Some(name) => Buffer::named(id, name),
             None => Buffer::new(id),
         };
+        self.budget_new_buffer(&mut buffer);
         self.buffers.push(buffer);
         self.active = self.buffers.len() - 1;
         self.selection = None;
@@ -213,8 +253,10 @@ impl Editor {
             self.focus(id);
             return Ok(id);
         }
+        self.ensure_buffer_capacity()?;
         let id = self.next_id;
-        let buffer = Buffer::from_file_with_fs(id, path, &*self.fs)?;
+        let mut buffer = Buffer::from_file_with_fs(id, path, &*self.fs)?;
+        self.budget_new_buffer(&mut buffer);
         self.next_id += 1;
         self.buffers.push(buffer);
         self.active = self.buffers.len() - 1;
@@ -239,10 +281,12 @@ impl Editor {
             self.focus(id);
             return Ok(id);
         }
+        self.ensure_buffer_capacity()?;
         let id = self.next_id;
         let mut buffer = Buffer::named(id, crate::buffer::display_name(path));
         buffer.path = Some(path.to_path_buf());
         buffer.filetype = crate::buffer::detect_filetype(path).map(str::to_string);
+        self.budget_new_buffer(&mut buffer);
         self.next_id += 1;
         self.buffers.push(buffer);
         self.active = self.buffers.len() - 1;

@@ -104,6 +104,18 @@ impl History {
         self.last_tick = None;
     }
 
+    /// Change the retained undo-entry limit, trimming old entries immediately.
+    /// Used by build profiles to bound memory on constrained targets.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit.max(1);
+        while self.undo.len() > self.limit {
+            self.undo.pop_front();
+        }
+        while self.redo.len() > self.limit {
+            self.redo.pop_front();
+        }
+    }
+
     pub fn undo_len(&self) -> usize {
         self.undo.len()
     }

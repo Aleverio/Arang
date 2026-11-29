@@ -37,6 +37,7 @@ Important options:
 - `--project-config`: allow loading `./.arang/init.lua`.
 - `--no-plugins`: do not auto-load `<config>/plugins/*.lua`.
 - `--check`: load runtime/config, report errors, then exit.
+- `--profile <NAME>`: select `full` (default), `minimal`, `lightweight`, `embedded`, or `development`; `ARANG_PROFILE` is used when the flag is absent.
 - `--headless`: load everything without starting the TUI.
 - `--init`: create a starter user config.
 - `--dump-runtime [DIR]`: write the embedded runtime to disk.
@@ -121,6 +122,9 @@ The updater selects the asset matching the current platform/architecture (`x86_6
 - `arang-tui`: crossterm input, ratatui rendering, event loop.
 - `arang`: CLI + embedded runtime + `ar/arg/arang` binaries.
 - `runtime/`: default Lua behavior.
+
+Build and runtime profiles are documented in
+`docs/architecture/portability-and-profiles.md`.
 
 ## License
 

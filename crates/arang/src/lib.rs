@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
+use arang_core::{BuildProfile, PROFILE_ENV};
 use arang_lua::{Host, HostOptions};
 
 mod embedded {
@@ -29,6 +30,7 @@ OPTIONS:
         --no-plugins       Do not auto-load <config>/plugins/*.lua
         --no-log           Disable the log file
         --log <FILE>       Write logs to this file
+        --profile <NAME>   full|minimal|lightweight|embedded|development (ARANG_PROFILE)
         --check            Load runtime and config, report errors, then exit
         --headless         Load everything without starting the TUI
         --init             Create a starter user config and exit
@@ -50,6 +52,7 @@ struct Args {
     no_plugins: bool,
     no_log: bool,
     log: Option<PathBuf>,
+    profile: Option<BuildProfile>,
     commands: Vec<String>,
     files: Vec<PathBuf>,
     line: Option<usize>,
@@ -138,7 +141,14 @@ fn run(args: impl Iterator<Item = String>) -> Result<i32> {
         args.log.clone().or_else(|| Some(cache.join("arang.log")))
     };
 
+    let env_profile = env::var(PROFILE_ENV).ok();
+    let profile = match args.profile {
+        Some(profile) => profile,
+        None => BuildProfile::resolve(env_profile.as_deref())?,
+    };
+
     let mut options = HostOptions::new(runtime_dir);
+    options.profile = profile;
     options.config_dir = config_dir;
     options.config_file = if args.no_config {
         None
@@ -164,9 +174,10 @@ fn run(args: impl Iterator<Item = String>) -> Result<i32> {
         let errors = host.load_errors().to_vec();
         if errors.is_empty() {
             println!(
-                "arang: ok — runtime {} — {} config file(s)",
+                "arang: ok — runtime {} — {} config file(s) — profile {}",
                 host.runtime_dir().display(),
-                host.config_files().len()
+                host.config_files().len(),
+                host.profile().name()
             );
             return Ok(0);
         }
@@ -232,6 +243,13 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args> {
             ));
         } else if let Some(value) = arg.strip_prefix("--log=") {
             parsed.log = Some(PathBuf::from(value));
+        } else if arg == "--profile" {
+            let value = iter
+                .next()
+                .ok_or_else(|| anyhow!("--profile needs a profile name"))?;
+            parsed.profile = Some(BuildProfile::parse(&value)?);
+        } else if let Some(value) = arg.strip_prefix("--profile=") {
+            parsed.profile = Some(BuildProfile::parse(value)?);
         } else if arg == "--dump-runtime" {
             parsed.dump_runtime = Some(match iter.peek() {
                 Some(next) if !next.starts_with('-') => PathBuf::from(iter.next().unwrap()),

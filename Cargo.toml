@@ -3,7 +3,7 @@ members = ["crates/arang-core", "crates/arang-lua", "crates/arang-tui", "crates/
 resolver = "2"
 
 [workspace.package]
-version = "0.1.19"
+version = "0.1.20"
 edition = "2021"
 license = "Apache-2.0"
 authors = ["Arang contributors"]
@@ -19,3 +19,17 @@ crossterm = "0.28"
 [profile.release]
 lto = "thin"
 strip = true
+
+# Reproducible resource-constrained builds (PRD §10). These only affect
+# explicit `--profile` builds; the default editor experience stays unchanged.
+[profile.minimal]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.embedded]
+inherits = "minimal"
+opt-level = "s"

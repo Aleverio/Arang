@@ -9,6 +9,14 @@ automatic release notes.
 Write descriptions in English. Use bullets that explain the impact on users
 rather than internal details only.
 
+## 0.1.20
+
+- Added runtime build profiles (`full`, `minimal`, `lightweight`, `embedded`, `development`) selectable with `--profile` or `ARANG_PROFILE`; the full editor remains the default.
+- Applied real resource budgets: constrained profiles limit open buffers and undo history, and module manifests declaring `compatibility.profiles` are rejected when the active profile is unsupported.
+- Added reproducible `minimal` and `embedded` Cargo build profiles without adding dependencies or removing the default editor features.
+- Exposed `arang.editor.profile()`, `arang.editor.budget()`, and `arang.module.profile()`, and reported the active profile in `ar --check`.
+- Documented verified release targets, profile budgets, baseline measurements, and embedded feasibility in `docs/architecture/portability-and-profiles.md`.
+
 ## 0.1.19
 
 - Added the Phase 4 module contract in `arang-core`: portable manifest validation, a lifecycle state machine, dependency checks, and command-conflict negotiation.

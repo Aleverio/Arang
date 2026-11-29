@@ -13,6 +13,7 @@ pub mod event;
 pub mod keymap;
 pub mod module;
 pub mod pal;
+pub mod profile;
 pub mod style;
 pub mod transaction;
 pub mod util;
@@ -43,6 +44,7 @@ pub use pal::{
     Clock, Fs, Input, KeyEvent, Resource, StdClock, StdFs, StdInput, StdResource, StdTerminal,
     Terminal,
 };
+pub use profile::{BuildProfile, ResourceBudget, PROFILE_ENV};
 pub use style::{ColorSpec, StyleSpec};
 pub use transaction::{
     AppliedOperation, Commit, CommitId, CommitKind, History, Operation, Snapshot, Tick, Transaction,

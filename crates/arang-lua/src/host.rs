@@ -10,7 +10,7 @@ use std::rc::Rc;
 use anyhow::{anyhow, Context};
 use arang_core::command::COMMAND_SOURCE_CORE;
 use arang_core::util::{display_width, number_width};
-use arang_core::{Cursor, Editor, Keymaps, MessageLevel, Outcome, StyleSpec};
+use arang_core::{BuildProfile, Cursor, Editor, Keymaps, MessageLevel, Outcome, StyleSpec};
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
 use crate::api;
@@ -34,6 +34,8 @@ pub struct HostOptions {
     pub project_config: bool,
     pub plugin_dir: Option<PathBuf>,
     pub log_path: Option<PathBuf>,
+    /// Resource profile applied to the editor and module registry.
+    pub profile: BuildProfile,
     /// `-c` snippets, executed after configs and before files are opened.
     pub commands: Vec<String>,
     pub files: Vec<PathBuf>,
@@ -49,6 +51,7 @@ impl HostOptions {
             project_config: false,
             plugin_dir: None,
             log_path: None,
+            profile: BuildProfile::Full,
             commands: Vec::new(),
             files: Vec::new(),
         }
@@ -72,6 +75,14 @@ impl Host {
             options.config_file.clone(),
             options.log_path.clone(),
         );
+        shared
+            .module_registry
+            .borrow_mut()
+            .set_profile(options.profile);
+        shared
+            .editor
+            .borrow_mut()
+            .set_budget(options.profile.budget());
         let lua = Lua::new();
         api::install(&lua, &shared).map_err(lua_error)?;
 
@@ -289,6 +300,10 @@ impl Host {
 
     pub fn runtime_dir(&self) -> &Path {
         &self.runtime_dir
+    }
+
+    pub fn profile(&self) -> BuildProfile {
+        self.shared.module_registry.borrow().profile()
     }
 
     pub fn lua(&self) -> &Lua {

@@ -29,6 +29,8 @@ Built-in events: `startup`, `quit`, `key`, `paste`, `command`, `buffer:open`, `b
 - `clear_message()`
 - `redraw()`
 - `buffer_count()`
+- `profile()` -> active runtime profile name.
+- `budget()` -> `{ max_buffers, history_limit, max_line_bytes, max_render_cols }`.
 - `option(name[, value])` get/set option; value bool/int/float/string.
 - `options()`
 - `pending()` pending key sequence.
@@ -124,8 +126,9 @@ require a trusted owner (host/runtime); discovery calls are always available.
   activation rolls back and marks the module `unloaded`. Suspend and unload
   remove commands, string/typed hooks, and overlays owned by the module.
 - `cleanup(id)` — remove all owner-tagged resources; returns the removal count.
-- `owner(id)`, `state(id)`, `list()` — read-only discovery. `list()` returns
-  `{ id, name, kind, state, owner }` entries.
+- `owner(id)`, `state(id)`, `list()`, `profile()` — read-only discovery. `list()`
+  returns `{ id, name, kind, state, owner }` entries. A module listing
+  `compatibility.profiles` must include the active profile or `load` fails.
 
 Hooks registered during `on_resume` must reinstall anything removed at suspend
 time. Keymaps and timers are not yet owner-tagged, so modules should bind

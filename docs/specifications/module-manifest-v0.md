@@ -238,6 +238,8 @@ Failure rule: if `on_activate` fails, the host must roll back (remove everything
 - The host declares owner `module.<id>` as community and grants exactly the
   requested capabilities. `event.emit:*` and `event.subscribe:*` grants match
   every event in that namespace.
+- `compatibility.profiles` is checked against the active runtime profile
+  (`--profile` or `ARANG_PROFILE`). An empty list accepts every profile.
 - `on_load` runs once immediately before `on_activate`. Suspend removes owned
   commands, string/typed hooks, and overlays; `on_resume` must reinstall them.
   Failed activation cleans up and marks the module `unloaded`.

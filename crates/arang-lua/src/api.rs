@@ -988,6 +988,12 @@ fn module_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
 
     let s = shared.clone();
     table.set(
+        "profile",
+        lua.create_function(move |_, ()| Ok(s.module_registry.borrow().profile().name()))?,
+    )?;
+
+    let s = shared.clone();
+    table.set(
         "state",
         lua.create_function(move |_, id: String| {
             Ok(s.module_registry
@@ -1408,6 +1414,37 @@ fn editor_api(lua: &Lua, shared: &Rc<Shared>) -> Result<Table> {
     table.set(
         "buffer_count",
         lua.create_function(move |_, ()| Ok(s.editor.borrow().buffer_count() as i64))?,
+    )?;
+
+    let s = shared.clone();
+    table.set(
+        "profile",
+        lua.create_function(move |_, ()| {
+            Ok(s.module_registry.borrow().profile().name().to_string())
+        })?,
+    )?;
+
+    let s = shared.clone();
+    table.set(
+        "budget",
+        lua.create_function(move |lua, ()| {
+            let budget = s.editor.borrow().budget();
+            let table = lua.create_table()?;
+            table.set(
+                "max_buffers",
+                budget.max_buffers.min(i64::MAX as usize) as i64,
+            )?;
+            table.set(
+                "history_limit",
+                budget.history_limit.min(i64::MAX as usize) as i64,
+            )?;
+            table.set(
+                "max_line_bytes",
+                budget.max_line_bytes.min(i64::MAX as usize) as i64,
+            )?;
+            table.set("max_render_cols", budget.max_render_cols as i64)?;
+            Ok(table)
+        })?,
     )?;
 
     let s = shared.clone();

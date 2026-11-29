@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, PathBuf};
 
-use crate::{Error, Result};
+use crate::{BuildProfile, Error, Result};
 
 pub const MODULE_MANIFEST_SCHEMA: &str = "arang/module-manifest/v0";
 pub const MODULE_API_CONTRACT_V0: &str = "lua-api-v0";
@@ -370,6 +370,16 @@ impl ModuleManifest {
         Ok(())
     }
 
+    /// A module with no `compatibility.profiles` declaration supports every
+    /// profile. Otherwise the active profile must be listed explicitly.
+    pub fn supports_profile(&self, profile: BuildProfile) -> bool {
+        self.compatibility_profiles.is_empty()
+            || self
+                .compatibility_profiles
+                .iter()
+                .any(|name| name == profile.name())
+    }
+
     /// Check whether `host_version` satisfies `[min_host, max_host)`.
     pub fn accepts_host(&self, host_version: &str) -> Result<bool> {
         let host = parse_semver(host_version)
@@ -414,11 +424,22 @@ pub struct ModuleInfo {
 pub struct ModuleRegistry {
     modules: HashMap<String, RegisteredModule>,
     order: Vec<String>,
+    profile: BuildProfile,
 }
 
 impl ModuleRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn profile(&self) -> BuildProfile {
+        self.profile
+    }
+
+    /// Select the active build profile. Modules already loaded are not
+    /// revalidated; the host should set this before loading any module.
+    pub fn set_profile(&mut self, profile: BuildProfile) {
+        self.profile = profile;
     }
 
     /// Validate and record a module in the `Loaded` state.
@@ -430,6 +451,13 @@ impl ModuleRegistry {
             .cloned()
             .collect();
         manifest.validate(host_version, &available)?;
+        if !manifest.supports_profile(self.profile) {
+            return Err(Error::invalid(format!(
+                "compatibility.profiles: module {} does not support profile {}",
+                manifest.id,
+                self.profile.name()
+            )));
+        }
         if let Some(existing) = self.modules.get(&manifest.id) {
             if existing.state != ModuleState::Unloaded {
                 return Err(Error::invalid(format!(
@@ -810,6 +838,29 @@ mod tests {
 
         second.replaces.push("com.example.first".to_string());
         registry.load(second, "0.1.19").unwrap();
+    }
+
+    #[test]
+    fn incompatible_profile_is_rejected() {
+        let mut registry = ModuleRegistry::new();
+        registry.set_profile(BuildProfile::Embedded);
+        let mut narrow = manifest("com.example.light");
+        narrow
+            .compatibility_profiles
+            .push(BuildProfile::Embedded.name().to_string());
+        registry.load(narrow, "0.1.20").unwrap();
+
+        let mut heavy = manifest("com.example.heavy");
+        heavy
+            .compatibility_profiles
+            .push(BuildProfile::Full.name().to_string());
+        let error = registry
+            .load(heavy.clone(), "0.1.20")
+            .expect_err("full-only module missing from embedded profile");
+        assert!(error.to_string().contains("profile embedded"), "{error}");
+
+        registry.set_profile(BuildProfile::Full);
+        registry.load(heavy, "0.1.20").unwrap();
     }
 
     #[test]

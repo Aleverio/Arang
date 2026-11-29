@@ -60,6 +60,11 @@ pub struct Buffer {
 }
 
 impl Buffer {
+    /// Apply the active build profile's history budget to this buffer.
+    pub fn set_history_limit(&mut self, limit: usize) {
+        self.history.set_limit(limit);
+    }
+
     pub fn new(id: u64) -> Self {
         Self::from_text(id, "[No Name]", "")
     }

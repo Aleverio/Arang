@@ -119,6 +119,62 @@ fn binary_runs_the_module_lifecycle_headlessly() {
 }
 
 #[test]
+fn binary_reports_the_selected_profile() {
+    let dir = temp_dir();
+    let output = Command::new(env!("CARGO_BIN_EXE_ar"))
+        .args([
+            "--check",
+            "--no-config",
+            "--no-plugins",
+            "--no-log",
+            "--profile",
+            "lightweight",
+        ])
+        .current_dir(&dir)
+        .env("HOME", &dir)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .output()
+        .expect("run ar --check --profile");
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("profile lightweight"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ar"))
+        .args(["--check", "--no-config", "--no-plugins", "--no-log"])
+        .current_dir(&dir)
+        .env("HOME", &dir)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("ARANG_PROFILE", "embedded")
+        .output()
+        .expect("run ar --check with ARANG_PROFILE");
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("profile embedded"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ar"))
+        .args(["--check", "--profile", "unknown"])
+        .current_dir(&dir)
+        .output()
+        .expect("run ar --check --profile unknown");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("unknown build profile"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn binary_reports_version_and_help() {
     let output = Command::new(env!("CARGO_BIN_EXE_ar"))
         .arg("--version")
