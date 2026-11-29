@@ -32,6 +32,17 @@ pub fn install(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
     let command_alias: Value = arang.get("cmd")?;
     arang.set("command", command_alias)?;
 
+    // Core event bus bridge. The bridge owns no Lua callbacks; it only maps
+    // Lua ids to core subscription ids and delegates matching/state/owner
+    // decisions to `arang_core::EventBus` on `Shared`.
+    install_event_bridge(lua, shared)?;
+    let bridge: Table = lua.globals().get("__arang_bridge")?;
+    let bus_api = lua.create_table()?;
+    for name in ["list", "matching", "suspend", "resume"] {
+        bus_api.set(name, bridge.get::<Function>(name)?)?;
+    }
+    arang.set("bus", bus_api)?;
+
     arang.set(
         "on",
         lua.create_function(|lua, (event, f): (String, Function)| {
@@ -164,6 +175,208 @@ pub fn install(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
 
     lua.globals().set("arang", arang)?;
     Ok(())
+}
+
+// ----------------------------------------------------------- event bridge
+
+/// Rust side of the typed-event bridge.
+///
+/// The core `EventBus` holds subscription metadata (filter, owner, state) and
+/// is the only place where matching is decided. Lua callbacks stay in
+/// `__arang.typed_hooks`; `__arang.bridge_maps` translates Lua hook ids to
+/// core subscription ids. No second callback registry is introduced here.
+fn install_event_bridge(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
+    let bridge = lua.create_table()?;
+
+    bridge.set("subscribe", {
+        let shared = shared.clone();
+        lua.create_function(move |lua, (lua_id, name, owner): (i64, String, String)| {
+            let filter = if name == "*" {
+                arang_core::EventFilter::Any
+            } else {
+                arang_core::EventFilter::Name(name)
+            };
+            let owner = arang_core::EventOwner::from_key(&owner);
+            let id = shared
+                .event_bus
+                .borrow_mut()
+                .subscribe(filter, owner, arang_core::SubscriptionState::Active)
+                .0;
+
+            let (by_lua, by_core) = bridge_maps(lua)?;
+            by_lua.set(lua_id.to_string(), id as i64)?;
+            by_core.set(id.to_string(), lua_id)?;
+            Ok(id as i64)
+        })?
+    })?;
+
+    bridge.set("unsubscribe", {
+        let shared = shared.clone();
+        lua.create_function(move |lua, lua_id: i64| {
+            let (by_lua, by_core) = bridge_maps(lua)?;
+            let Some(core_id) = by_lua.get::<Option<i64>>(lua_id.to_string())? else {
+                return Ok(false);
+            };
+            let removed = shared
+                .event_bus
+                .borrow_mut()
+                .unsubscribe(arang_core::SubscriptionId(core_id as u64));
+            by_lua.set(lua_id.to_string(), Value::Nil)?;
+            by_core.set(core_id.to_string(), Value::Nil)?;
+            Ok(removed)
+        })?
+    })?;
+
+    bridge.set("clear_owner", {
+        let shared = shared.clone();
+        lua.create_function(move |lua, owner: String| {
+            let owner = arang_core::EventOwner::from_key(&owner);
+            let core_ids: Vec<u64> = shared
+                .event_bus
+                .borrow()
+                .list()
+                .into_iter()
+                .filter(|subscription| subscription.owner == owner)
+                .map(|subscription| subscription.id.0)
+                .collect();
+            let removed = shared.event_bus.borrow_mut().clear_owner(&owner) as u64;
+
+            let (by_lua, by_core) = bridge_maps(lua)?;
+            for core_id in core_ids {
+                let key = core_id.to_string();
+                if let Some(lua_id) = by_core.get::<Option<i64>>(key.clone())? {
+                    by_lua.set(lua_id.to_string(), Value::Nil)?;
+                }
+                by_core.set(key, Value::Nil)?;
+            }
+            Ok(removed)
+        })?
+    })?;
+
+    bridge.set("matching", {
+        let shared = shared.clone();
+        lua.create_function(move |lua, name: String| {
+            let ids: Vec<i64> = if name == "*" {
+                shared
+                    .event_bus
+                    .borrow()
+                    .list()
+                    .into_iter()
+                    .filter(|subscription| {
+                        subscription.state == arang_core::SubscriptionState::Active
+                    })
+                    .map(|subscription| subscription.id.0 as i64)
+                    .collect()
+            } else {
+                let Some(event) = representative_event(&name) else {
+                    return Ok(Vec::new());
+                };
+                shared
+                    .event_bus
+                    .borrow()
+                    .matching(&event)
+                    .into_iter()
+                    .map(|id| id.0 as i64)
+                    .collect()
+            };
+            // Keep the `lua` argument used on both branches to avoid an
+            // unused-variable warning in the wildcard path.
+            let _ = lua;
+            Ok(ids)
+        })?
+    })?;
+
+    bridge.set("suspend", {
+        let shared = shared.clone();
+        lua.create_function(move |lua, lua_id: i64| {
+            let (by_lua, _) = bridge_maps(lua)?;
+            let Some(core_id) = by_lua.get::<Option<i64>>(lua_id.to_string())? else {
+                return Ok(false);
+            };
+            Ok(shared
+                .event_bus
+                .borrow_mut()
+                .suspend(arang_core::SubscriptionId(core_id as u64)))
+        })?
+    })?;
+
+    bridge.set("resume", {
+        let shared = shared.clone();
+        lua.create_function(move |lua, lua_id: i64| {
+            let (by_lua, _) = bridge_maps(lua)?;
+            let Some(core_id) = by_lua.get::<Option<i64>>(lua_id.to_string())? else {
+                return Ok(false);
+            };
+            Ok(shared
+                .event_bus
+                .borrow_mut()
+                .resume(arang_core::SubscriptionId(core_id as u64)))
+        })?
+    })?;
+
+    bridge.set("list", {
+        let shared = shared.clone();
+        lua.create_function(move |lua, ()| {
+            let (_, by_core) = bridge_maps(lua)?;
+            let rows: Vec<Table> = shared
+                .event_bus
+                .borrow()
+                .list()
+                .into_iter()
+                .map(|subscription| -> Result<Table> {
+                    let row = lua.create_table()?;
+                    row.set("id", subscription.id.0 as i64)?;
+                    let lua_id = by_core
+                        .get::<Option<i64>>(subscription.id.0.to_string())?
+                        .unwrap_or(0);
+                    row.set("lua_id", lua_id)?;
+                    let event = match subscription.filter {
+                        arang_core::EventFilter::Any => "*".to_string(),
+                        arang_core::EventFilter::Name(name) => name,
+                        arang_core::EventFilter::CustomPrefix(prefix) => {
+                            format!("{prefix}*")
+                        }
+                    };
+                    let state = match subscription.state {
+                        arang_core::SubscriptionState::Active => "active",
+                        arang_core::SubscriptionState::Suspended => "suspended",
+                        arang_core::SubscriptionState::Removed => "removed",
+                    };
+                    row.set("event", event)?;
+                    row.set("owner", subscription.owner.key())?;
+                    row.set("state", state)?;
+                    Ok(row)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(rows)
+        })?
+    })?;
+
+    lua.globals().set("__arang_bridge", bridge)?;
+    Ok(())
+}
+
+fn bridge_maps(lua: &Lua) -> Result<(Table, Table)> {
+    let arang: Table = lua.globals().get("__arang")?;
+    let maps: Table = arang.get("bridge_maps")?;
+    Ok((maps.get("by_lua")?, maps.get("by_core")?))
+}
+
+/// Build a representative event for a canonical name so the core bus can do
+/// the matching. Invalid custom names yield `None` (no core match).
+fn representative_event(name: &str) -> Option<arang_core::Event> {
+    match name {
+        "buffer:change" => Some(arang_core::Event::BufferChanged { id: 0, version: 0 }),
+        "cursor:move" => Some(arang_core::Event::CursorMoved { id: 0 }),
+        "buffer:open" => Some(arang_core::Event::BufferOpened { id: 0 }),
+        "buffer:close" => Some(arang_core::Event::BufferClosed { id: 0 }),
+        "mode:change" => Some(arang_core::Event::ModeChanged {
+            from: None,
+            to: String::new(),
+        }),
+        "command" => Some(arang_core::Event::CommandExecuted { id: String::new() }),
+        other => arang_core::Event::custom(other, Vec::new()).ok(),
+    }
 }
 
 // --------------------------------------------------------------------- utils

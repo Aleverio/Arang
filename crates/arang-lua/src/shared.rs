@@ -8,10 +8,14 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arang_core::pal::{StdClock, StdFs};
-use arang_core::{Editor, Keymaps};
+use arang_core::{Editor, EventBus, Keymaps};
 
 pub struct Shared {
     pub editor: Rc<RefCell<Editor>>,
+    /// Typed-event subscription metadata owned by the core. Lua handlers stay
+    /// in `__arang.typed_hooks`; this bus is the single source of truth for
+    /// matching, lifecycle state, and ownership.
+    pub event_bus: Rc<RefCell<EventBus>>,
     pub keymaps: Rc<RefCell<Keymaps>>,
     /// Last known terminal size, updated by the frontend.
     pub size: Cell<(u16, u16)>,
@@ -35,6 +39,7 @@ impl Shared {
                 Box::new(StdClock::default()),
             ))),
             keymaps: Rc::new(RefCell::new(Keymaps::new())),
+            event_bus: Rc::new(RefCell::new(EventBus::new())),
             size: Cell::new((80, 24)),
             log_path: RefCell::new(log_path),
             config_dir,

@@ -426,6 +426,12 @@ impl Host {
         Ok(())
     }
 
+    /// Number of typed subscriptions currently recorded in the core bus.
+    /// Used by tests to verify the Lua bridge stays in sync with the core.
+    pub fn typed_subscription_count(&self) -> usize {
+        self.shared.event_bus.borrow().list().len()
+    }
+
     /// Unload/suspend cleanup: remove string hooks + typed hooks + commands
     /// owned by `owner`. Returns the number of removed entries.
     pub fn unsubscribe_all(&self, owner: &str) -> anyhow::Result<u64> {

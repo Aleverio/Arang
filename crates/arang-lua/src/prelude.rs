@@ -13,6 +13,9 @@ __arang = {
   emit_depth = 0,
   -- typed-event bridge (additive; never touches `hooks`)
   typed_hooks = {},
+  -- Lua id <-> core subscription id mapping. Core `EventBus` decides matching,
+  -- state, and ownership; these tables only translate ids to Lua handlers.
+  bridge_maps = { by_lua = {}, by_core = {} },
   -- command discovery metadata (additive; `commands` stays name -> function)
   command_meta = {},
   -- owner context: default owner recorded on subscriptions/commands; "global" fallback
@@ -136,14 +139,22 @@ function __arang.owner_or_default(owner)
   return owner or __arang.current_owner or "global"
 end
 
--- typed-event subscription registry; only Rust pushes via `__arang.emit_typed`
+-- typed-event subscription registry. `typed_hooks` holds Lua callbacks; the
+-- core EventBus (via `__arang_bridge`) holds matching, state, and ownership.
 function __arang.add_typed_hook(event, fn, owner)
   local id = __arang.next()
-  table.insert(__arang.typed_hooks, { id = id, event = event, fn = fn, owner = __arang.owner_or_default(owner) })
+  local resolved_owner = __arang.owner_or_default(owner)
+  table.insert(__arang.typed_hooks, { id = id, event = event, fn = fn, owner = resolved_owner })
+  local ok, err = pcall(__arang_bridge.subscribe, id, event, resolved_owner)
+  if not ok then
+    table.remove(__arang.typed_hooks)
+    error(err, 0)
+  end
   return id
 end
 
 function __arang.remove_typed_hook(id)
+  pcall(__arang_bridge.unsubscribe, id)
   for i = #__arang.typed_hooks, 1, -1 do
     if __arang.typed_hooks[i].id == id then table.remove(__arang.typed_hooks, i) end
   end
@@ -154,9 +165,15 @@ function __arang.emit_typed(event, payload, origin)
     __arang.report("event recursion limit reached while emitting " .. tostring(event))
     return
   end
+  -- Matching is decided by the core bus, never by re-implementing it here.
+  local wanted = {}
+  for _, core_id in ipairs(__arang_bridge.matching(event)) do
+    local lua_id = __arang.bridge_maps.by_core[tostring(core_id)]
+    if lua_id ~= nil then wanted[lua_id] = true end
+  end
   local snapshot = {}
   for _, hook in ipairs(__arang.typed_hooks) do
-    if hook.event == event or hook.event == "*" then snapshot[#snapshot + 1] = hook.fn end
+    if wanted[hook.id] then snapshot[#snapshot + 1] = hook.fn end
   end
   __arang.emit_depth = __arang.emit_depth + 1
   for _, fn in ipairs(snapshot) do
@@ -202,9 +219,16 @@ function __arang.unsubscribe_all(owner)
   for i = #__arang.hooks, 1, -1 do
     if __arang.hooks[i].owner == owner then table.remove(__arang.hooks, i); removed = removed + 1 end
   end
+  -- The core bus is authoritative for typed subscriptions: clear it first and
+  -- count its removals, then drop the matching Lua handler entries without
+  -- counting them a second time.
+  local typed_removed = 0
+  local ok, count = pcall(__arang_bridge.clear_owner, owner)
+  if ok then typed_removed = count or 0 end
   for i = #__arang.typed_hooks, 1, -1 do
-    if __arang.typed_hooks[i].owner == owner then table.remove(__arang.typed_hooks, i); removed = removed + 1 end
+    if __arang.typed_hooks[i].owner == owner then table.remove(__arang.typed_hooks, i) end
   end
+  removed = removed + typed_removed
   removed = removed + __arang.remove_commands_by_owner(owner)
   removed = removed + __arang.remove_overlays_by_owner(owner)
   return removed
