@@ -1,6 +1,6 @@
 # Arang
 
-Arang is a terminal text editor built with Rust + ratatui and an intentionally small kernel. Editor behavior (modes, keymaps, commands, UI, syntax highlighting, picker) lives in Lua through an API that can be replaced or extended.
+Arang is a terminal text editor with a small Rust kernel and a Lua-driven runtime. Modes, keymaps, commands, UI, syntax highlighting, and extensions live in replaceable Lua, so the editor can be reshaped without changing the core.
 
 Binaries: `ar` (aliases: `arg`, `arang`).
 
