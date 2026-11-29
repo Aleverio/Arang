@@ -85,7 +85,7 @@ ar --update         # download and install the latest version
 ar update
 ```
 
-The updater selects the asset matching the current platform/architecture (`x86_64/aarch64`, Linux gnu/musl, macOS Intel/Apple Silicon, Windows MSVC). For automatic releases, create and push a `v*` tag; `.github/workflows/build-release.yml` builds and publishes release assets.
+The updater selects the asset matching the current platform/architecture (`x86_64/aarch64`, Linux gnu/musl, macOS Intel/Apple Silicon, Windows MSVC). Pushing a new `version` in `Cargo.toml` to `main` automatically creates the matching `vX.Y.Z` tag after tests pass, then builds all bundles and publishes a GitHub Release in the same workflow run; manual `v*` tags are still supported. Humans only need to inspect the workflow if a job fails.
 
 ## Architecture
 
