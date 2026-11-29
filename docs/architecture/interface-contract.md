@@ -1,55 +1,55 @@
-# Kontrak Interface — Arang Phase 0 (A8)
+# Interface Contract — Arang Phase 0 (A8)
 
-**Tujuan:** Ratatui tetap first-class, tapi bukan master kontrak untuk rendering.
+**Goal:** Ratatui remains first-class, but it is not the master contract for rendering.
 
-**Status:** Draft — audit selesai, rekomendasi terdokumentasi.
+**Status:** Draft — audit complete, recommendations documented.
 
 ---
 
-## 1. Audit Coupling
+## 1. Coupling Audit
 
-| Komponen | Lokasi | Apa yang didefinisikan | Konsumer |
+| Component | Location | What is defined | Consumer |
 |---|---|---|---|
-| `ViewData` | `crates/arang-lua/src/render.rs:84-109` | Menampung seluruh render-state satu frame: dimensi, lines, gutter, cursor, statusline, overlay, prompt, dll. | `Host::prepare_view()` menghasilkannya; TUI (`app.rs:55-59`) menerima dan meneruskan ke `render::draw()`. |
-| `DrawOp` | `crates/arang-lua/src/render.rs:47-75` | Enum operasi menggambar: `Text`, `Fill`, `Box`, `Cursor`. Dirancang frontend-agnostic (tanpa tipe ratatui). | Fungsi render TUI; frontend GUI/remote potensial. |
-| `Segment` | `crates/arang-lua/src/render.rs:30-44` | Segmen teks bergaya: `text`, `style`, `align`. Tanpa dependensi ratatui. | Rendering statusline, cmdline, gutter. |
-| `Host::prepare_view()` | `crates/arang-lua/src/host.rs:562` | Logika lengkap query state editor (buffer, cursor, selection, options), apply highlighting via hook Lua, hitung lebar gutter, hasilkan `ViewData`. | `event_loop()` TUI memanggil ini tiap frame (`app.rs:55-59`). |
+| `ViewData` | `crates/arang-lua/src/render.rs:84-109` | Holds the entire render state for one frame: dimensions, lines, gutter, cursor, statusline, overlay, prompt, etc. | `Host::prepare_view()` produces it; the TUI (`app.rs:55-59`) receives it and passes it to `render::draw()`. |
+| `DrawOp` | `crates/arang-lua/src/render.rs:47-75` | Enum of drawing operations: `Text`, `Fill`, `Box`, `Cursor`. Designed frontend-agnostic (no ratatui types). | TUI render functions; potential GUI/remote frontends. |
+| `Segment` | `crates/arang-lua/src/render.rs:30-44` | Styled text segment: `text`, `style`, `align`. No ratatui dependency. | Statusline, cmdline, and gutter rendering. |
+| `Host::prepare_view()` | `crates/arang-lua/src/host.rs:562` | Full logic for querying editor state (buffer, cursor, selection, options), applying highlighting via Lua hooks, computing gutter width, and producing `ViewData`. | The TUI `event_loop()` calls this every frame (`app.rs:55-59`). |
 
-**Observasi kunci:** `ViewData`, `DrawOp`, dan `Segment` hidup di crate **Lua** (`arang-lua`), bukan di `arang-core`. TUI bergantung `arang-tui` → `arang-lua` untuk tipe-tipe ini. Kontrak antara core editor dan frontend secara implisit `Host::prepare_view() → ViewData → draw()`, tapi tipe-tipe itu terikat ke modul render crate Lua.
+**Key observation:** `ViewData`, `DrawOp`, and `Segment` live in the **Lua** crate (`arang-lua`), not in `arang-core`. The TUI depends on `arang-tui` → `arang-lua` for these types. The contract between the core editor and the frontend is implicitly `Host::prepare_view() → ViewData → draw()`, but those types are tied to the Lua crate's render module.
 
 ---
 
-## 2. Kontrak Render Netral yang Diusulkan
+## 2. Proposed Neutral Render Contract
 
-### 2.1. Tujuan
+### 2.1. Goals
 
-Ekstrak **kontrak render** (trait Rust atau kumpulan tipe di `arang-core`) yang mendeskripsikan apa yang harus disediakan frontend, tanpa mengekspos tipe ratatui atau Lua di core. Kontrak harus:
+Extract a **render contract** (a Rust trait or a set of types in `arang-core`) that describes what the frontend must provide, without exposing ratatui or Lua types in the core. The contract must:
 
-- **Frontend-agnostic**: Tanpa ratatui, crossterm, mlua di `arang-core`.
-- **Minimal**: Hanya data yang dibutuhkan frontend untuk menggambar frame.
-- **Extendable**: Frontend baru (GUI, remote, embedded) bisa implement kontrak.
+- **Frontend-agnostic**: no ratatui, crossterm, or mlua in `arang-core`.
+- **Minimal**: only the data the frontend needs to draw a frame.
+- **Extendable**: new frontends (GUI, remote, embedded) can implement the contract.
 
-### 2.2. Rekomendasi: arang-render ATAU modul arang-core::view
+### 2.2. Recommendation: arang-render OR the arang-core::view module
 
-Sesuai ADR-0001, ada dua opsi yang setara:
+Per ADR-0001, there are two equivalent options:
 
-1. **`arang-render`** (crate baru): pindahkan `ViewData`/`DrawOp`/`Segment` ke kontrak netral di luar Lua.
-2. **modul `arang-core::view`**: taruh kontrak render sebagai modul di dalam `arang-core`.
+1. **`arang-render`** (new crate): move `ViewData`/`DrawOp`/`Segment` to a neutral contract outside Lua.
+2. **module `arang-core::view`**: place the render contract as a module inside `arang-core`.
 
-**Pilihan default orchestrator:** mulai dari modul `arang-core::view` dulu. Pecah ke crate `arang-render` terpisah hanya kalau batas tanggung jawabnya sudah jelas dan memberi manfaat nyata. Jangan membuat crate baru kalau ragu.
+**Orchestrator's default choice:** start with the `arang-core::view` module. Split into a separate `arang-render` crate only if the responsibility boundary is already clear and it provides a real benefit. Do not create a new crate if in doubt.
 
-Tambahan ke `arang-core` (atau modul `view`-nya) minimal:
+Minimum additions to `arang-core` (or its `view` module):
 
 ```rust
-// Di arang-core: arang-core/src/view.rs (atau render_contract.rs)
-/// Sebuah teks bergaya yang bisa digambar.
+// In arang-core: arang-core/src/view.rs (or render_contract.rs)
+/// A styled text run that can be drawn.
 #[derive(Clone, Debug, Default)]
 pub struct Segment {
     pub text: String,
-    pub style: StyleSpec,  // sudah didefinisikan di core
+    pub style: StyleSpec,  // already defined in the core
 }
 
-/// Operasi menggambar netral untuk frontend apa pun.
+/// Neutral drawing operation for any frontend.
 #[derive(Clone, Debug, Default)]
 pub enum DrawOp {
     Text { x: i64, y: i64, text: String, style: StyleSpec },
@@ -58,7 +58,7 @@ pub enum DrawOp {
     Cursor { x: i64, y: i64 },
 }
 
-/// Frame lengkap data render, frontend-agnostic.
+/// Complete frame of render data, frontend-agnostic.
 #[derive(Clone, Debug, Default)]
 pub struct ViewData {
     pub width: u16,
@@ -86,13 +86,13 @@ pub struct ViewData {
 }
 ```
 
-**Pindahkan tipe:** Pindahkan `ViewData`, `DrawOp`, `Segment` (dan `RenderLine`, `CharSpan` kalau masih perlu) **keluar dari `arang-lua` ke `arang-core`**. Crate Lua tetap re-export untuk backward compatibility, tapi definisi kanonis ada di core.
+**Move the types:** Move `ViewData`, `DrawOp`, `Segment` (and `RenderLine`, `CharSpan` if still needed) **out of `arang-lua` into `arang-core`**. The Lua crate keeps re-exports for backward compatibility, but the canonical definitions live in the core.
 
-**Kenapa:** Ini menghilangkan situasi aneh di mana tipe render ada di crate Lua hanya karena ditaruh di sana awal. Core harus punya "geometri editing"; frontend yang tahu cara mengubah geometri jadi piksel.
+**Why:** This removes the odd situation where render types live in the Lua crate only because they were placed there initially. The core should own "editing geometry"; the frontend knows how to turn geometry into pixels.
 
-### 2.3. Trait Frontend
+### 2.3. Frontend Trait
 
-Definisikan trait di `arang-core`:
+Define a trait in `arang-core`:
 
 ```rust
 pub trait RenderFrontend: Send + Sync {
@@ -101,144 +101,144 @@ pub trait RenderFrontend: Send + Sync {
 }
 ```
 
-Tiap frontend (ratatui, GUI, remote) implement trait ini. Core tidak pernah bergantung pada tipe konkret.
+Each frontend (ratatui, GUI, remote) implements this trait. The core never depends on a concrete type.
 
-### 2.4. Jalur Migrasi
+### 2.4. Migration Path
 
-1. **Phase 1**: Pindahkan `ViewData`, `DrawOp`, `Segment` dari `arang-lua/src/render.rs` ke `arang-core`. Update `arang-lua` untuk re-export atau wrap.
-2. **Phase 2**: Tambah trait `RenderFrontend` ke `arang-core`. Implement untuk ratatui di `arang-tui`.
-3. **Phase 3**: Update `Host::prepare_view()` agar mengembalikan tipe core (atau tetap mengembalikan `ViewData` dari core, dengan crate Lua menyesuaikan).
-4. **Phase 4**: Hapus dependensi ratatui dari `arang-core` (feature-gated atau di crate terpisah).
+1. **Phase 1**: Move `ViewData`, `DrawOp`, `Segment` from `arang-lua/src/render.rs` to `arang-core`. Update `arang-lua` to re-export or wrap.
+2. **Phase 2**: Add the `RenderFrontend` trait to `arang-core`. Implement it for ratatui in `arang-tui`.
+3. **Phase 3**: Update `Host::prepare_view()` to return core types (or keep returning `ViewData` from the core, with the Lua crate adjusting).
+4. **Phase 4**: Remove the ratatui dependency from `arang-core` (feature-gated or in a separate crate).
 
 ---
 
-## 3. Peta Pipeline Input → Render
+## 3. Input → Render Pipeline Map
 
 ```
 Input
 │
-├─ Key event dari crossterm (atau sistem input alternatif)
+├─ Key event from crossterm (or an alternative input system)
 │   │
-│ ├─ `input::key_to_string()` → nama key kanonis (mis. "Up", "Ctrl-Q", "Tab")
-│   │   └─ Lokasi: crates/arang-tui/src/input.rs
+│ ├─ `input::key_to_string()` → canonical key name (e.g. "Up", "Ctrl-Q", "Tab")
+│   │   └─ Location: crates/arang-tui/src/input.rs
 │   │
-│ ├─ `host.handle_key(&name)` → handling sisi Lua
-│   │   └─ `prelude.rs` subscription + eksekusi command
+│ ├─ `host.handle_key(&name)` → Lua-side handling
+│   │   └─ `prelude.rs` subscription + command execution
 │   │
-│ └─ Opsional: bridge input GUI/remote → namespace key kanonis yang sama
+│ └─ Optional: GUI/remote input bridge → the same canonical key namespace
 │
 ▼
 Lua/Host
 │
-├─ `host.handle_key()` memproses key
-│   ├─ Mungkin emit event `buffer:change`
-│   ├─ Mungkin menjalankan command (search, delete, dll.)
-│   ├─ Mungkin update state editor (cursor, selection, undo history)
-│   └─ Mungkin memicu `ui_hook("highlight")` dll.
+├─ `host.handle_key()` processes the key
+│   ├─ May emit a `buffer:change` event
+│   ├─ May execute a command (search, delete, etc.)
+│   ├─ May update editor state (cursor, selection, undo history)
+│   └─ May trigger `ui_hook("highlight")` etc.
 │
 ▼
 Core State Update
 │
-├─ Edit buffer, posisi cursor, selection, undo history
-│   └─ Semua di `arang-core`; tanpa tipe TUI/Lua
+├─ Edit buffer, cursor position, selection, undo history
+│   └─ All in `arang-core`; no TUI/Lua types
 │
 ▼
 View Data Generation
 │
-├─ `Host::prepare_view(width, height)` query state core
-│   ├─ Konten buffer, cursor, selection
-│   ├─ Highlighting via hook Lua (mengembalikan `Vec<CharSpan>`)
-│   ├─ Komputasi gutter (nomor baris, relative number)
-│   ├─ Konstruksi statusline/cmdline
-│   └─ Mengembalikan `ViewData` (saat ini dari arang-lua, akan pindah ke core)
+├─ `Host::prepare_view(width, height)` queries core state
+│   ├─ Buffer contents, cursor, selection
+│   ├─ Highlighting via Lua hooks (returns `Vec<CharSpan>`)
+│   ├─ Gutter computation (line numbers, relative number)
+│   ├─ Statusline/cmdline construction
+│   └─ Returns `ViewData` (currently from arang-lua, will move to the core)
 │
 ▼
 Frontend Render
 │
 ├─ Trait: `RenderFrontend::render(&ViewData)`
-│   ├─ **Implementasi Ratatui**: `arang-tui` — pakai widget ratatui, backend Crossterm
-│   ├─ **Implementasi GUI**: hipotetis — eg. `egui`, `wgpu`, dll.
-│   ├─ **Implementasi Remote**: hipotetis — kirim `DrawOp` lewat wire
-│   └─ **Implementasi Embedded**: hipotetis — mungkin no-op atau minimal
+│   ├─ **Ratatui implementation**: `arang-tui` — uses ratatui widgets, Crossterm backend
+│   ├─ **GUI implementation**: hypothetical — e.g. `egui`, `wgpu`, etc.
+│   ├─ **Remote implementation**: hypothetical — send `DrawOp` over the wire
+│   └─ **Embedded implementation**: hypothetical — possibly no-op or minimal
 │
 ▼
 Pixels / Wire
 ```
 
-**Swap points:** Satu-satunya batas yang harus bisa ditukar adalah **render frontend** (langkah 4). Semua di atasnya — kanonisasi input, eksekusi command Lua, state core — harus tetap. Kontrak: core menghasilkan `ViewData`; frontend mengonsumsi `ViewData`.
+**Swap points:** The only boundary that must be swappable is the **render frontend** (step 4). Everything above it — input canonicalization, Lua command execution, core state — must remain unchanged. Contract: the core produces `ViewData`; the frontend consumes `ViewData`.
 
 ---
 
-## 4. Jaminan Tanpa Back-Dependency
+## 4. Guarantees Against Back-Dependency
 
-| Arah | State Saat Ini | State Target |
+| Direction | Current state | Target state |
 |---|---|---|
-| `core → TUI` | Ketat: `app.rs` memanggil `host.prepare_view()` langsung; tipe dari `arang-lua` | Core mendefinisikan `ViewData`/`DrawOp`/trait `RenderFrontend`; TUI implement trait. Core tidak pernah memanggil kode TUI. |
-| `core → Lua` | Hook Lua ada (`ui_hook`, `call_ui_hook`), tapi core tidak bergantung tipe Lua | Core mendefinisikan tipe data murni (`ViewData`, `DrawOp`); crate Lua wrap/adapt. Core boleh punya build `no-lua`. |
-| `TUI → core` | TUI memanggil `host.prepare_view()` dan `host.emit()` | TUI memanggil `frontend.render()` (metode trait). State core diupdate oleh sistem Lua/job, bukan oleh TUI. |
-| `Lua → core` | Script Lua bisa panggil `arang.fs`, `arang.buffer.edit`, dll. | API Lua tetap, tapi dibacking tipe core. Tidak ada tipe Lua yang keluar ke core. |
+| `core → TUI` | Tight: `app.rs` calls `host.prepare_view()` directly; types come from `arang-lua` | Core defines `ViewData`/`DrawOp`/the `RenderFrontend` trait; the TUI implements the trait. The core never calls TUI code. |
+| `core → Lua` | Lua hooks exist (`ui_hook`, `call_ui_hook`), but the core does not depend on Lua types | Core defines pure data types (`ViewData`, `DrawOp`); the Lua crate wraps/adapts. The core may have a `no-lua` build. |
+| `TUI → core` | TUI calls `host.prepare_view()` and `host.emit()` | TUI calls `frontend.render()` (trait method). Core state is updated by the Lua/job system, not by the TUI. |
+| `Lua → core` | Lua scripts can call `arang.fs`, `arang.buffer.edit`, etc. | The Lua API stays, but is backed by core types. No Lua type escapes into the core. |
 
-**Penegakan:** Tambah `no-default-features` atau feature gate agar `arang-core` bisa dikompilasi tanpa `ratatui`, `mlua`, atau tipe frontend apa pun. Ini juga invariant yang bisa diuji: `cargo build --workspace --features "core-only"` harus berhasil.
+**Enforcement:** Add `no-default-features` or a feature gate so `arang-core` can be compiled without `ratatui`, `mlua`, or any frontend type. This is also an invariant that can be tested: `cargo build --workspace --features "core-only"` must succeed.
 
 ---
 
 ## 5. Contract Tests
 
-### 5.1. Golden Snapshot Render
+### 5.1. Golden Render Snapshot
 
-- **Apa:** Render state dokumen yang diketahui via `Host::prepare_view()` dan bandingkan `ViewData` hasilnya dengan file golden (`goldens/interface-contract-v0.json` atau `.serde`).
-- **Kenapa:** Menjamin struktur data render stabil dan `Host::prepare_view()` menghasilkan output deterministik untuk state editor yang sama.
-- **Cara:**
-  1. Tulis test kecil yang membuka file test tetap, jalankan `prepare_view`, serialize `ViewData` (via serde) ke file golden.
-  2. Di CI, `cargo test --workspace` gagal kalau output serialized berbeda dari golden.
-  3. Setelah perubahan pada `prepare_view` atau tipe render, update golden secara sengaja.
+- **What:** Render the state of a known document via `Host::prepare_view()` and compare the resulting `ViewData` with a golden file (`goldens/interface-contract-v0.json` or `.serde`).
+- **Why:** Guarantees a stable render data structure and deterministic output from `Host::prepare_view()` for the same editor state.
+- **How:**
+  1. Write a small test that opens a fixed test file, runs `prepare_view`, and serializes `ViewData` (via serde) to the golden file.
+  2. In CI, `cargo test --workspace` fails if the serialized output differs from the golden.
+  3. After changes to `prepare_view` or render types, update the golden deliberately.
 
 ### 5.2. Key-Translation Regression
 
-- **Apa:** Pastikan setiap urutan key yang TUI tangani sekarang masih menghasilkan nama key kanonis yang sama.
-- **Kenapa:** Pemetaan input (`input::key_to_string`) adalah gerbang antara input mentah dan command Lua. Kalau pemetaan berubah, semua keymap dan command diam-diam rusak.
-- **Cara:**
-  1. Pertahankan tabel `(raw_key, canonical_name)`.
-  2. Tulis test property-based (atau exhaustif mengingat ruang key terbatas) yang iterasi semua event key dan assert nama kanonis stabil.
-  3. Lindungi regresi saat `input.rs` dimodifikasi.
+- **What:** Ensure every key sequence the TUI handles today still produces the same canonical key name.
+- **Why:** Input mapping (`input::key_to_string`) is the gate between raw input and Lua commands. If the mapping changes, all keymaps and commands silently break.
+- **How:**
+  1. Maintain a `(raw_key, canonical_name)` table.
+  2. Write a property-based test (or exhaustive, given the limited key space) that iterates all key events and asserts stable canonical names.
+  3. Guard against regressions when `input.rs` is modified.
 
-### 5.3. Feature–Gate Build
+### 5.3. Feature-Gate Build
 
-- **Apa:** `cargo build --workspace --no-default-features` (atau dengan feature `core-only`) harus compile tanpa error.
-- **Kenapa:** Verifikasi `arang-core` benar-benar tidak punya dependensi implisit ratatui, crossterm, atau mlua.
-- **Cara:** Tambah feature gate ke dependensi `Cargo.toml` dan jalankan build. Perbaiki breakage.
+- **What:** `cargo build --workspace --no-default-features` (or with the `core-only` feature) must compile without errors.
+- **Why:** Verify that `arang-core` truly has no implicit dependency on ratatui, crossterm, or mlua.
+- **How:** Add a feature gate to the `Cargo.toml` dependencies and run the build. Fix any breakage.
 
 ---
 
-## 6. File yang Disentuh
+## 6. Files Touched
 
-| Path | Perubahan |
+| Path | Change |
 |---|---|
-| `docs/architecture/interface-contract.md` | **Dibuat** — dokumen ini |
-| `arang-core::view` (modul baru, atau `arang-render` nanti) | Pindahkan `ViewData`, `DrawOp`, `Segment` dari `arang-lua` ke core; tambah trait `RenderFrontend` |
-| `crates/arang-lua/src/render.rs` | Re-export atau adapt tipe dari core; pertahankan backward compatibility |
-| `crates/arang-tui/src/app.rs` | Ganti panggilan langsung `host.prepare_view()` dengan `frontend.render(&view_data)` via trait |
-| `crates/arang-core/Cargo.toml` | Letakkan ratatui di belakang feature flag (mis. feature `ratatui`) atau hapus sepenuhnya dari core |
+| `docs/architecture/interface-contract.md` | **Created** — this document |
+| `arang-core::view` (new module, or `arang-render` later) | Move `ViewData`, `DrawOp`, `Segment` from `arang-lua` to the core; add the `RenderFrontend` trait |
+| `crates/arang-lua/src/render.rs` | Re-export or adapt types from the core; preserve backward compatibility |
+| `crates/arang-tui/src/app.rs` | Replace the direct `host.prepare_view()` call with `frontend.render(&view_data)` via the trait |
+| `crates/arang-core/Cargo.toml` | Put ratatui behind a feature flag (e.g. the `ratatui` feature) or remove it entirely from the core |
 
 ---
 
-## 7. Risiko & Pertanyaan Terbuka
+## 7. Risks & Open Questions
 
-| Risiko | Mitigasi |
+| Risk | Mitigation |
 |---|---|
-| Memindahkan `ViewData`/`DrawOp`/`Segment` ke core bisa merusak plugin Lua yang mengimpor tipe ini dari `arang-lua`. | Pertahankan tipe re-export dari `arang-lua` sebagai `pub use arang_core::{ViewData, DrawOp, Segment};` selama masa transisi. |
-| Kode spesifik ratatui di `prepare_view` (mis. `CrosstermBackend`, penggunaan `termion`) tertanam dalam. | Trait `RenderFrontend` mengisolasi detail ratatui. Migrasikan `prepare_view` untuk menghasilkan tipe core dulu; implementasi ratatui menyesuaikan. |
-| Hook Lua yang menyusun fragmen `ViewData` mungkin bergantung pada layout tipe saat ini. | Uji dengan golden snapshot; API hook tetap sama (menerima/mengembalikan lua-table), hanya tipe return Rust yang berubah. |
-| Build feature-gate mungkin punya dependensi transitif yang menarik ratatui secara tidak langsung. | Pakai `cargo tree -i ratatui` untuk mendeteksi dan menyelesaikan. |
+| Moving `ViewData`/`DrawOp`/`Segment` to the core may break Lua plugins that import these types from `arang-lua`. | Keep re-exports from `arang-lua` as `pub use arang_core::{ViewData, DrawOp, Segment};` during the transition. |
+| Ratatui-specific code in `prepare_view` (e.g. `CrosstermBackend`, use of `termion`) is embedded there. | The `RenderFrontend` trait isolates ratatui details. Migrate `prepare_view` to produce core types first; the ratatui implementation adjusts. |
+| Lua hooks that assemble `ViewData` fragments may depend on the current type layout. | Test with golden snapshots; the hook API stays the same (receives/returns a lua-table); only the Rust return type changes. |
+| A feature-gated build may have transitive dependencies that pull in ratatui indirectly. | Use `cargo tree -i ratatui` to detect and resolve. |
 
 ---
 
-## 8. Kriteria Penerimaan A8
+## 8. A8 Acceptance Criteria
 
-1. `ViewData`, `DrawOp`, `Segment` didefinisikan di `arang-core` (bukan di `arang-lua`).
-2. `arang-lua` re-export tipe-tipe ini dari `arang-core` untuk backward compatibility.
-3. Trait `RenderFrontend` ada di `arang-core`; `arang-tui` implement.
-4. `Host::prepare_view()` mengembalikan tipe `ViewData` dari core.
-5. `cargo build --workspace --features "core-only"` compile sukses (tanpa ratatui/mlua di core).
-6. Golden snapshot test untuk serialisasi `ViewData` lulus.
-7. Key-translation regression test lulus.
+1. `ViewData`, `DrawOp`, `Segment` are defined in `arang-core` (not in `arang-lua`).
+2. `arang-lua` re-exports these types from `arang-core` for backward compatibility.
+3. The `RenderFrontend` trait exists in `arang-core`; `arang-tui` implements it.
+4. `Host::prepare_view()` returns the `ViewData` type from the core.
+5. `cargo build --workspace --features "core-only"` compiles successfully (no ratatui/mlua in the core).
+6. Golden snapshot test for `ViewData` serialization passes.
+7. Key-translation regression test passes.

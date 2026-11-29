@@ -1,60 +1,64 @@
-# Catatan Rilis Arang
+# Arang Release Notes
 
-File ini dibaca oleh `.github/workflows/build-release.yml` lewat `scripts/release-notes.sh`.
-Bagian yang dipakai adalah bagian dengan judul `## <versi>` yang sama dengan versi di
-`Cargo.toml` saat rilis dibuat. Isinya dipakai sebagai deskripsi GitHub Release, lalu
-workflow menambahkan daftar aset hasil build dan catatan otomatis dari GitHub.
+This file is read by `.github/workflows/build-release.yml` through `scripts/release-notes.sh`.
+The section used is the one headed `## <version>` matching the version in
+`Cargo.toml` when the release is created. Its content becomes the GitHub Release
+description; the workflow then appends the list of built assets and GitHub's
+automatic release notes.
 
-Tulis deskripsi dalam Bahasa Indonesia. Gunakan bullet point yang menjelaskan dampak
-bagi pengguna, bukan detail internal saja.
+Write descriptions in English. Use bullets that explain the impact on users
+rather than internal details only.
+
+## 0.1.17
+
+- All project documentation, code comments, and release notes are now in English.
+- Release descriptions are generated in English from this file.
 
 ## 0.1.16
 
-- Memperbaiki `ar --update`: pembaruan kini menemukan biner di dalam folder
-  `arang-v<versi>-<target>/` pada arsip rilis, sehingga self-update benar-benar
-  berhasil dan tidak lagi berhenti dengan galat "Could not find the required path".
+- Fixed `ar --update`: updates now find the binary inside the
+  `arang-v<version>-<target>/` folder of a release archive, so self-update
+  succeeds instead of failing with "Could not find the required path".
 
 ## 0.1.15
 
-- Rilis kini otomatis: cukup menaikkan `version` di `Cargo.toml` dan push ke `main`.
-- GitHub Actions membuat tag `vX.Y.Z`, membangun semua bundle, lalu menerbitkan rilis
-  dengan aset lengkap untuk Linux, macOS, dan Windows.
-- Deskripsi rilis diambil dari file ini, ditambah daftar aset yang benar-benar
-  dihasilkan oleh build. `ar --update` kini punya aset yang bisa dipasang.
+- Releases are now automatic: just bump `version` in `Cargo.toml` and push to `main`.
+- GitHub Actions creates the `vX.Y.Z` tag, builds every bundle, and publishes a
+  release with complete assets for Linux, macOS, and Windows.
+- The release description comes from this file plus the list of assets actually
+  produced by the build. `ar --update` now has installable assets.
 
 ## 0.1.14
 
-- Menambahkan pembatasan akses filesystem untuk plugin: capability
-  `fs.read:<folder>`, `fs.write:<folder>`, dan `fs.list:<folder>`.
-- Plugin tidak bisa keluar dari folder yang diizinkan lewat `../` maupun symlink.
-- Capability lama tanpa prefix tetap berlaku seperti sebelumnya.
+- Added filesystem access confinement for plugins: `fs.read:<folder>`,
+  `fs.write:<folder>`, and `fs.list:<folder>` capabilities.
+- Plugins can no longer escape an allowed folder through `../` or symlinks.
+- Older capabilities without a prefix keep working as before.
 
 ## 0.1.13
 
-- Perintah Lua kini didaftarkan ke registry perintah di inti editor.
-- Validasi argumen dan izin capability diperiksa sebelum perintah dijalankan.
-- Daftar deskripsi perintah kini berasal dari satu sumber yang sama.
+- Lua commands are now registered with the editor core command registry.
+- Argument validation and capability authorization are checked before a command runs.
+- Command descriptors now come from a single authoritative source.
 
 ## 0.1.12
 
-- Event Lua kini melewati bus event di inti editor.
-- Langganan event bisa dijeda, dilanjutkan, dan dibersihkan saat modul dimuat ulang.
-- Event tidak dikirim dua kali ke hook lama.
+- Lua events now go through the editor core event bus.
+- Event subscriptions can be suspended, resumed, and cleaned up when a module reloads.
+- Events are no longer delivered twice to legacy hooks.
 
 ## 0.1.11
 
-- Menambahkan registry metadata perintah dan capability filesystem berscope.
-- Mendaftarkan perintah duplikat kini ditolak, sehingga plugin tidak bisa menimpa
-  perintah milik plugin lain tanpa sengaja.
+- Added a command metadata registry and scoped filesystem capabilities.
+- Duplicate command registration is now rejected, so plugins cannot accidentally
+  overwrite another plugin's command.
 
 ## 0.1.10
 
-- Menambahkan bus event bertipe di inti editor dengan siklus langganan yang jelas:
-  berlangganan, menjeda, melanjutkan, mengubah filter, dan membersihkan berdasarkan
-  pemilik.
-- Pengiriman event memiliki batas rekursi sehingga plugin tidak bisa memicu loop
-  tak hingga.
+- Added a typed event bus in the editor core with a clear subscription lifecycle:
+  subscribe, suspend, resume, change filter, and clean up by owner.
+- Event delivery has a recursion limit so plugins cannot trigger infinite loops.
 
 ## 0.1.9
 
-- Memperbaiki `redo` setelah beberapa ketikan digabung menjadi satu langkah undo.
+- Fixed `redo` after several keystrokes were coalesced into a single undo step.

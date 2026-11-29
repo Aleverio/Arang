@@ -1,141 +1,141 @@
-# Strategi Pengujian & Regresi Arang
+# Arang Testing & Regression Strategy
 
-Versi: 0.1 (fase 0 — audit, belum diimplementasikan)
-Target: Parallel Rewrite sesuai PRD v0.2, Phase 0.
+Version: 0.1 (phase 0 — audit, not yet implemented)
+Target: Parallel Rewrite per PRD v0.2, Phase 0.
 
-Dokumen ini adalah strategi, bukan implementasi. Semua path merujuk pada worktree `wt/a10`.
-
----
-
-## 1. Ringkasan
-
-Saat ini Arang punya **32 test** yang semuanya unit/integrasi kecil, tanpa property-based test, fuzz, golden snapshot, pengujian performa, runtime-compat, platform-specific, atau failure-recovery. CI hanya menjalankan `cargo fmt --check` + `cargo test --workspace` di Linux GNU, dengan matrix build release untuk GNU/musl, macOS, Windows.
-
-Strategi fase ini: **jangan tambah dependency baru**, gunakan std + crate yang sudah ada (`ropey`, `unicode-width`, `mlua`, `ratatui`, `crossterm`). Urutan prioritas: (1) tes inti tekst/history deterministik, (2) recorded key-sequence regression harness, (3) golden render + key-translation, lalu baru property/fuzz/perf di Phase 1 nanti.
+This document is a strategy, not an implementation. All paths refer to the `wt/a10` worktree.
 
 ---
 
-## 2. Inventory test saat ini
+## 1. Summary
 
-Total: **32 test**, 0 gagal, semua di worktree ini.
+Arang currently has **32 tests**, all small unit/integration tests, with no property-based tests, fuzz, golden snapshots, performance testing, runtime-compat, platform-specific, or failure-recovery tests. CI only runs `cargo fmt --check` + `cargo test --workspace` on Linux GNU, with a release build matrix for GNU/musl, macOS, and Windows.
 
-| Crate / file | Jumlah | Jenis | Cakupan |
+Strategy for this phase: **add no new dependencies**; use std + existing crates (`ropey`, `unicode-width`, `mlua`, `ratatui`, `crossterm`). Priority order: (1) deterministic kernel text/history tests, (2) recorded key-sequence regression harness, (3) golden render + key-translation, then property/fuzz/perf in Phase 1.
+
+---
+
+## 2. Current test inventory
+
+Total: **32 tests**, 0 failures, all in this worktree.
+
+| Crate / file | Count | Type | Coverage |
 |---|---:|---|---|
 | `crates/arang-core/src/buffer.rs` | 7 | unit | insert/delete cursor, undo coalescing, undo/redo roundtrip, trailing newline, delete last line, filetype/display name |
-| `crates/arang-core/src/editor.rs` | 3 | unit | buka/fokus/tutup buffer, editing prompt, normalisasi seleksi |
-| `crates/arang-core/src/keymap.rs` | 6 | unit | single key, pending panjang sequence, replay binding lebih pendek, unhandled, Esc, ganti peta |
+| `crates/arang-core/src/editor.rs` | 3 | unit | open/focus/close buffer, prompt editing, selection normalization |
+| `crates/arang-core/src/keymap.rs` | 6 | unit | single key, long pending sequence, replay of a shorter binding, unhandled, Esc, keymap replacement |
 | `crates/arang-core/src/style.rs` | 1 | unit | style |
-| `crates/arang-core/src/util.rs` | 2 | unit | display column, lebar nomor baris |
+| `crates/arang-core/src/util.rs` | 2 | unit | display column, line-number width |
 | **`crates/arang-core` total** | **19** | | |
-| `crates/arang-lua/tests/runtime.rs` | 11 | integrasi runtime | load runtime, edit teks, enter/backspace, delete+paste, operator-motion, repeat motion, visual delete, undo, search prompt, write file, load config (`:47-174`) |
-| `crates/arang-tui/src/input.rs` | 1 | unit | pemetaan nama tombol kanan |
-| `crates/arang/src/update.rs` | 1 | unit | deteksi target platform self-update (`detect_target`) |
+| `crates/arang-lua/tests/runtime.rs` | 11 | runtime integration | load runtime, edit text, enter/backspace, delete+paste, operator-motion, repeat motion, visual delete, undo, search prompt, write file, load config (`:47-174`) |
+| `crates/arang-tui/src/input.rs` | 1 | unit | canonical key name mapping |
+| `crates/arang/src/update.rs` | 1 | unit | self-update target platform detection (`detect_target`) |
 | **Total** | **32** | | |
 
-Catatan penting dari audit kode:
+Important notes from the code audit:
 
-- `buffer.rs:3-5` pakai `std::fs`, `std::path`, `std::time` langsung — inti kernel already tergantung std, bukan `no_std` bebas.
-- `buffer.rs:48-49`: `HISTORY_LIMIT = 500`, `COALESCE = 400ms` via `Instant::now()` — **non-deterministik** (tergantung waktu nyata), buruk untuk regresi replay.
-- `buffer.rs:96-105` (`from_file`) dan `buffer.rs:373-390` (`save`) pakai filesystem langsung.
-- `buffer.rs:109-127`: `text()`/`line()` mengkonversi seluruh rope ke `String` — mahal untuk file besar.
-- `buffer.rs:267-292`: snapshot kloning seluruh Rope per edit, `undo.remove(0)` adalah O(n).
-- `editor.rs:4`, `:60`: `HashMap` + `std::env::current_dir()`; satu `cwd: PathBuf` (`editor.rs:54`) — tidak ada multi-root workspace.
-- `editor.rs:386-396`: `set_line` = delete + insert, dua riwayat terpisah, bukan satu transaksi atomik.
-- `error.rs:6`, `:46-50`: tipe error `arang_core::Error` sudah ada (`Io`, `Message`, `Invalid`, `NotFound`), baru-baru ini API publik harus mengembalikan ini atau error type sendiri yang jelas.
-- `keymap.rs:9-42`, `:132-171`: core hanya tahu `Action{name, args}`; registry command sepenuhnya di Lua (`prelude.rs:40-51`, `api.rs:977-1044`).
-- Event masih string Lua (`arang.on/off/emit`, `api.rs:27-48`; host emit `buffer:change`, `host.rs:411-418`; ID subscription global Lua, `prelude.rs:53-83`).
-- `runtime.rs:135-174` (`command_prompt_writes_file`, `config_file_is_loaded`) pakai `std::env::temp_dir().join(format!("arang-...-{}", std::process::id()))` — path berbasis PID bentrok saat tes dijalankan paralel di satu mesin.
-
----
-
-## 3. CI saat ini
-
-Dari `.github/workflows/build-release.yml`:
-
-- `test` job (ubuntu-latest): `cargo fmt --all --check` (baris 33), `cargo test --workspace` (baris 36), Rust stable + rustfmt, cache Swatinem/rust-cache (baris 17-36).
-- `build` job: matrix release build `-p arang` untuk 8 target: Linux GNU x86_64/aarch64, Linux musl x86_64/aarch64, macOS Intel/Apple Silicon, Windows x64/ARM64 (baris 38-80). Tidak ada tes di matrix build — hanya build release.
-- Tidak ada tes clang/musl unit test, tidak ada tes paralel dengan `--test-threads`, tidak ada bench.
+- `buffer.rs:3-5` uses `std::fs`, `std::path`, `std::time` directly — the kernel core already depends on std, it is not free `no_std`.
+- `buffer.rs:48-49`: `HISTORY_LIMIT = 500`, `COALESCE = 400ms` via `Instant::now()` — **non-deterministic** (depends on real time), bad for replay regressions.
+- `buffer.rs:96-105` (`from_file`) and `buffer.rs:373-390` (`save`) use the filesystem directly.
+- `buffer.rs:109-127`: `text()`/`line()` convert the whole rope to `String` — expensive for large files.
+- `buffer.rs:267-292`: snapshots clone the whole Rope per edit, `undo.remove(0)` is O(n).
+- `editor.rs:4`, `:60`: `HashMap` + `std::env::current_dir()`; one `cwd: PathBuf` (`editor.rs:54`) — no multi-root workspace.
+- `editor.rs:386-396`: `set_line` = delete + insert, two separate history steps, not one atomic transaction.
+- `error.rs:6`, `:46-50`: the error type `arang_core::Error` already exists (`Io`, `Message`, `Invalid`, `NotFound`); new public APIs should return it or a clearly defined error type of their own.
+- `keymap.rs:9-42`, `:132-171`: the kernel only knows `Action{name, args}`; the command registry lives entirely in Lua (`prelude.rs:40-51`, `api.rs:977-1044`).
+- Events are still Lua strings (`arang.on/off/emit`, `api.rs:27-48`; host emits `buffer:change`, `host.rs:411-418`; global Lua subscription ID, `prelude.rs:53-83`).
+- `runtime.rs:135-174` (`command_prompt_writes_file`, `config_file_is_loaded`) uses `std::env::temp_dir().join(format!("arang-...-{}", std::process::id()))` — PID-based paths collide when tests run in parallel on one machine.
 
 ---
 
-## 4. Yang belum ada (gap)
+## 3. Current CI
 
-Daftar ini menjadi backlog tes fase 1:
+From `.github/workflows/build-release.yml`:
 
-1. Property-based test (mis. undo/redo harus kembali ke teks asli setelah sejumlah operasi acak terbalik).
-2. Fuzz (input kunci acak tidak boleh panic kernel/host).
-3. Regression golden snapshot (render `ViewData` dibandingkan file golden; deteksi regresi visual).
-4. Pengujian performa/benchmark (latensi edit, memori puncak, undo/redo, buka file besar) — spesifikasi di A4.
-5. Runtime-compat test (beberapa versi Lua/runtime, API stabil).
-6. Platform-specific test (musl, path case-insensitif Windows, `no_std` subset).
-7. Failure-recovery test (gagal muat plugin, rusak config, kesalahan hook tidak mati-kan editor).
-8. Recorded key-sequence regression harness (detail di bagian 5).
+- `test` job (ubuntu-latest): `cargo fmt --all --check` (line 33), `cargo test --workspace` (line 36), Rust stable + rustfmt, Swatinem/rust-cache (lines 17-36).
+- `build` job: matrix release build `-p arang` for 8 targets: Linux GNU x86_64/aarch64, Linux musl x86_64/aarch64, macOS Intel/Apple Silicon, Windows x64/ARM64 (lines 38-80). No tests in the build matrix — release builds only.
+- No clang/musl unit tests, no parallel tests with `--test-threads`, no benchmarks.
 
 ---
 
-## 5. Usulan: recorded key-sequence regression harness
+## 4. What is missing (gaps)
 
-Masalah: `runtime.rs:135-174` menulis ke temp dir berbasis PID, bentrok saat paralel.
+This list becomes the Phase 1 test backlog:
 
-Desain harness (tanpa dependency baru):
-
-- `tests/regression/recorded.rs`: daftar skenario, masing-masing berisi urutan kunci kanan (mis. `["i", "h", "e", "l", "l", "o", "Esc", ":w", " ", "path", "Enter"]`) dan hasil yang diharapkan (isi buffer, pesan, berkas pada disk).
-- Setiap skenario pakai **temp dir unik per skenario** (nama dari hash skenario + index, bukan PID), dibersihkan setelah selesai. Tidak ada dua tes yang menulis ke berkas yang sama → aman untuk `--test-threads` multi.
-- Driver: `Host::new` → `HostOptions` dengan `runtime_dir` ke `runtime/`, `config_file = None`, `plugin_dir = None`, `log_path = None`; lalu `host.handle_key` untuk setiap kunci; assert hasil.
-- Rekam: variabel lingkungan `ARANG_RECORD=1` menyimpan hasil aktual ke file golden (digunakan saat sengaja mengubah perilaku, dengan review).
-- Skema file: `tests/regression/scenarios/*.json` atau Rust module statis; mulai dengan Rust statis agar tidak butuh parser JSON baru.
-
-Cakupan awal: mengetik teks, undo/redo, simpan bukas file, prompt cari, ganti mode, command `:w`, berkas yang tidak ada.
-
-Kesederhanaan diutamakan: harness ini bisa diturunkan dari `runtime.rs` yang sudah ada tanpa mengubah perilaku editor.
+1. Property-based tests (e.g. undo/redo must return to the original text after a number of random operations are reversed).
+2. Fuzz (random key input must not panic the kernel/host).
+3. Golden snapshot regression (render `ViewData` compared against golden files; detects visual regressions).
+4. Performance/benchmark testing (edit latency, peak memory, undo/redo, large-file open) — spec in A4.
+5. Runtime-compat tests (several Lua/runtime versions, stable API).
+6. Platform-specific tests (musl, Windows case-insensitive paths, `no_std` subset).
+7. Failure-recovery tests (plugin load failure, broken config, hook errors must not kill the editor).
+8. Recorded key-sequence regression harness (details in section 5).
 
 ---
 
-## 6. Checklist: 10 acceptance criteria PRD → test/benchmark
+## 5. Proposal: recorded key-sequence regression harness
 
-| # | Acceptance criteria (PRD §18) | Test/benchmark yang membuktikan |
+Problem: `runtime.rs:135-174` writes to a PID-based temp dir, which collides under parallel execution.
+
+Harness design (no new dependencies):
+
+- `tests/regression/recorded.rs`: a list of scenarios, each containing a sequence of canonical keys (e.g. `["i", "h", "e", "l", "l", "o", "Esc", ":w", " ", "path", "Enter"]`) and the expected result (buffer contents, messages, files on disk).
+- Each scenario uses a **unique temp dir per scenario** (name derived from a scenario hash + index, not PID), cleaned up afterwards. No two tests write to the same file → safe for multi `--test-threads`.
+- Driver: `Host::new` → `HostOptions` with `runtime_dir` pointing to `runtime/`, `config_file = None`, `plugin_dir = None`, `log_path = None`; then `host.handle_key` for each key; assert the result.
+- Record: the environment variable `ARANG_RECORD=1` stores actual results into golden files (used when intentionally changing behavior, with review).
+- File scheme: `tests/regression/scenarios/*.json` or a static Rust module; start with static Rust to avoid needing a new JSON parser.
+
+Initial coverage: typing text, undo/redo, save/open file, search prompt, mode switching, `:w` command, missing files.
+
+Simplicity first: this harness can be derived from the existing `runtime.rs` without changing editor behavior.
+
+---
+
+## 6. Checklist: 10 PRD acceptance criteria → test/benchmark
+
+| # | Acceptance criteria (PRD §18) | Test/benchmark proving it |
 |---|---|---|
-| 1 | Editor dapat dipasang dan langsung digunakan | `cargo test --workspace` lolos; runtime dimuat tanpa error (`runtime_loads_cleanly`, `:47-56`) |
-| 2 | Kernel punya pemisahan tanggung jawab jelas | `arang-core` bebas ratatui/crossterm/mlua (lihat A1); tes kernel tidak perlu terminal |
-| 3 | Text engine lulus pengujian integritas | tes buffer (insert/delete/cursor/line), tes undo/redo roundtrip |
-| 4 | Undo/redo konsisten | tes undo/redo, tes coalescing, property-based undo ke keadaan awal |
-| 5 | Lua mengendalikan perilaku editor lewat API | 11 tes runtime (`arang.edit`, `arang.buffer.*`, `arang.cmd`, `arang.fs`) |
-| 6 | Ratatui bukan ketergantungan seluruh kernel | tes `arang-core` tanpa fitur TUI; golden render di lapisan TPI saja |
-| 7 | Komponen opsional tidak wajib dimuat | tes host dengan `plugin_dir = None`, config kosong tidak panic |
-| 8 | Arsitektur memungkinkan ekstensi | tes register/hook/overlay lewat Lua API, unload membersihkan hook |
-| 9 | Spesifikasi interoperabilitas terdokumentasi | dokumen ini + manifest spec (A9) tersedia dan direview |
-| 10 | Performa terukur via benchmark reproducible | spesifikasi benchmark A4 (Rope vs Piece Table), ukur p50/p95, memori |
+| 1 | Editor can be installed and used immediately | `cargo test --workspace` passes; runtime loads without errors (`runtime_loads_cleanly`, `:47-56`) |
+| 2 | Kernel has clear separation of responsibilities | `arang-core` free of ratatui/crossterm/mlua (see A1); kernel tests need no terminal |
+| 3 | Text engine passes integrity testing | buffer tests (insert/delete/cursor/line), undo/redo roundtrip tests |
+| 4 | Undo/redo is consistent | undo/redo tests, coalescing tests, property-based undo back to the initial state |
+| 5 | Lua controls editor behavior via the API | 11 runtime tests (`arang.edit`, `arang.buffer.*`, `arang.cmd`, `arang.fs`) |
+| 6 | Ratatui is not a dependency of the whole kernel | `arang-core` tests without TUI features; golden render only at the TPI layer |
+| 7 | Optional components need not be loaded | host test with `plugin_dir = None`, empty config does not panic |
+| 8 | Architecture enables extensions | register/hook/overlay tests via the Lua API, unload cleans up hooks |
+| 9 | Interoperability specs are documented | this document + manifest spec (A9) are available and reviewed |
+| 10 | Performance measured via reproducible benchmarks | A4 benchmark spec (Rope vs Piece Table), measure p50/p95, memory |
 
 ---
 
-## 7. Rekomendasi urutan penambahan test Phase 1 (tanpa install dependency baru)
+## 7. Recommended Phase 1 test addition order (without installing new dependencies)
 
-Urutan dipilih agar setiap langkah bisa diverifikasi dengan `cargo test --workspace` saja:
+The order is chosen so each step can be verified with `cargo test --workspace` alone:
 
-1. **Perbaiki determinisme tes yang ada**: ganti pemaksaan waktu di coalescing history (`buffer.rs:48-49`, `:275-292`) dengan clock yang bisa diinjeksikan/dipalsukan, agar tes undo/redo bisa di-replay detik-detik yang sama. Ini tidak merusak perilaku, hanya membuat tes stabil.
-2. **Recorded key-sequence harness** (`tests/regression/recorded.rs`) dengan 5-10 skenario utama dari `runtime.rs`; jalankan dengan `--test-threads` multi untuk membuktikan tidak ada bentrok temp path (`runtime.rs:135-174`).
-3. **Property-based undo/redo sederhana** tanpa crate baru: generator kunci acak menggunakan `std` LCG kecil dengan seed tetap, assert setelah N operasi + N undo balik ke teks awal.
-4. **Golden snapshot render** untuk `ViewData` di `arang-lua` (bukan ratatui); bandingkan output `prepare_view` dengan file teks golden.
-5. **Failure-recovery**: plugin yang error, config rusak, hook yang panic — editor tetap jalan, error dicatat (`report_hook_error`, `host.rs:442-447`).
-6. Terakhir (butuh proposal dulu): fuzz, benchmark (criterion, lihat A4), platform-specific, `no_std` smoke compile.
+1. **Fix determinism in existing tests**: replace the forced time in history coalescing (`buffer.rs:48-49`, `:275-292`) with an injectable/fake clock so undo/redo tests can replay the same instants. This does not change behavior; it only makes tests stable.
+2. **Recorded key-sequence harness** (`tests/regression/recorded.rs`) with 5-10 main scenarios from `runtime.rs`; run with multiple `--test-threads` to prove there are no temp path collisions (`runtime.rs:135-174`).
+3. **Simple property-based undo/redo** with no new crate: a random key generator using a small `std` LCG with a fixed seed; assert that after N operations + N undos the text returns to the initial state.
+4. **Golden render snapshots** for `ViewData` in `arang-lua` (not ratatui); compare `prepare_view` output with golden text files.
+5. **Failure recovery**: erroring plugins, broken config, panicking hooks — the editor keeps running and errors are logged (`report_hook_error`, `host.rs:442-447`).
+6. Last (needs a proposal first): fuzz, benchmarks (criterion, see A4), platform-specific, `no_std` smoke compile.
 
-Setiap tes baru harus ada di satu file tes yang terisolasi, tidak mengubah perilaku editor yang sudah jalan, dan lolos `cargo fmt --check`.
-
----
-
-## 8. Catatan verifikasi lingkungan (bukan masalah repo)
-
-Build lokal gagal karena `~/.local/bin/ar` (berkas 7,9 MB, bukan GNU binutils) menyinggahi `/usr/bin/ar` di PATH. Build berhasil setelah `export PATH=/usr/bin:$PATH`. Ini catatan lingkungan kerja, tidak perlu diubah di repo; CI GitHub Actions menggunakan toolchain bawaan runner sehingga tidak terpengaruh.
-
-Perintah verifikasi yang dijalankan (semua lolos):
-
-- `cargo test --workspace` → 32 test lolos (19 `arang-core`, 11 `arang-lua` integrasi runtime, 1 `arang-tui`, 1 `arang`), 0 gagal.
-- `cargo fmt --all --check` → bersih, tidak ada perubahan.
+Every new test must live in one isolated test file, must not change existing editor behavior, and must pass `cargo fmt --check`.
 
 ---
 
-## 9. Risiko
+## 8. Environment verification note (not a repo issue)
 
-- Tes runtime menulis ke berkas sesungguhnya (`command_prompt_writes_file` menulis `out.txt`); harus tetap dipisah dari tes paralel atau di-mutasi ke temp unik.
-- `Instant::now()` di coalescing membuat riwayat tergantung waktu; tes paralel cepat-cepat bisa memiliki hasil yang berbeda-beda.
-- Tidak ada tes performa saat ini, sehingga regresi kecepatan edit tidak terdeteksi sebelum benchmark A4 diimplementasikan.
+The local build failed because `~/.local/bin/ar` (a 7.9 MB file, not GNU binutils) shadowed `/usr/bin/ar` on PATH. The build succeeded after `export PATH=/usr/bin:$PATH`. This is a work-environment note; nothing needs to change in the repo. GitHub Actions CI uses the runner's built-in toolchain and is unaffected.
+
+Verification commands run (all passed):
+
+- `cargo test --workspace` → 32 tests passed (19 `arang-core`, 11 `arang-lua` runtime integration, 1 `arang-tui`, 1 `arang`), 0 failures.
+- `cargo fmt --all --check` → clean, no changes.
+
+---
+
+## 9. Risks
+
+- Runtime tests write to real files (`command_prompt_writes_file` writes `out.txt`); they must stay isolated from parallel tests or be moved to a unique temp dir.
+- `Instant::now()` in coalescing makes history time-dependent; fast parallel tests can produce varying results.
+- There are no performance tests yet, so edit-speed regressions go undetected until the A4 benchmark is implemented.

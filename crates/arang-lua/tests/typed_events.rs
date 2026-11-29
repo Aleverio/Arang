@@ -243,7 +243,7 @@ fn command_descriptor_discovery_and_capability_metadata() {
         r#"
         arang.cmd.register("plugin.foo.lint", function() end, {
           title = "Lint buffer",
-          description = "Jalankan linter pada buffer aktif",
+          description = "Run linter on the active buffer",
           category = "Plugin: foo",
           aliases = { "check" },
           keywords = { "lint", "format" },
@@ -265,7 +265,7 @@ fn command_descriptor_discovery_and_capability_metadata() {
         assert(d ~= nil, "describe returns descriptor")
         assert(d.id == "plugin.foo.lint")
         assert(d.title == "Lint buffer")
-        assert(d.description == "Jalankan linter pada buffer aktif")
+        assert(d.description == "Run linter on the active buffer")
         assert(d.category == "Plugin: foo")
         assert(d.aliases[1] == "check")
         assert(d.keywords[1] == "lint" and d.keywords[2] == "format")

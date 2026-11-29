@@ -1,44 +1,44 @@
-# Laporan P2E: Percobaan ke-3 (Terakhir) untuk Arang
+# P2E Report: Attempt 3 (Final) for Arang
 
-## 1. Pendahuluan
-Laporan ini merangkum pelaksanaan percobaan ke-3 (P2E) untuk repositori Arang di worktree `/tmp/opencode/arang-orchestration/wt/p2e`. Percobaan ini berfokus pada penyelarasan alur kerja (workflow) rilis otomatis pada GitHub Actions dan pembaruan dokumentasi pengguna agar mencerminkan pembaruan versi otomatis dari `Cargo.toml`.
+## 1. Introduction
+This report summarizes the third attempt (P2E) for the Arang repository in the worktree `/tmp/opencode/arang-orchestration/wt/p2e`. It focuses on aligning the automated release workflow in GitHub Actions and updating user documentation to reflect automatic version bumps from `Cargo.toml`.
 
-## 2. Implementasi Perubahan
-- **Workflow GitHub Actions**: Menyalin workflow target rilis ke `.github/workflows/build-release.yml`. Workflow ini mencakup job `test`, `auto_tag`, `build`, dan `release` yang mendeteksi perubahan versi di `Cargo.toml` pada branch `main` serta secara otomatis membuat tag `vX.Y.Z` setelah pengujian berhasil.
-- **Dokumentasi README.md**: Memperbarui paragraf pada bagian *Update* untuk mendokumentasikan perilaku otomatisasi rilis berbasis versi `Cargo.toml` di branch `main`.
+## 2. Implementation
+- **GitHub Actions workflow**: Copied the target release workflow to `.github/workflows/build-release.yml`. It includes the `test`, `auto_tag`, `build`, and `release` jobs, detects version changes in `Cargo.toml` on `main`, and automatically creates the `vX.Y.Z` tag after tests pass.
+- **README.md documentation**: Updated the *Update* section to document release automation driven by the `Cargo.toml` version on `main`.
+- **GitHub Release fix**: Fixed the default `tag_name` of `softprops/action-gh-release`, which used `github.ref_name` on a `main` push. It now uses `needs.auto_tag.outputs.tag` so the tag matches the `Cargo.toml` version.
+- **Release description (written directly by the orchestrator, not omp)**: Added `RELEASE_NOTES.md` with per-version notes and `scripts/release-notes.sh`, which combines those notes with the list of assets actually present in `dist/`. The workflow adds a `Prepare release body` step and uses `body_path: release-body.md` with `softprops/action-gh-release@v3`, so the GitHub Release description always matches the bundles that were built.
 
-- **Perbaikan GitHub Release**: Bug pada `tag_name` default `softprops/action-gh-release` yang menggunakan `github.ref_name` saat trigger push `main` telah diperbaiki. Sekarang menggunakan output `needs.auto_tag.outputs.tag` agar sesuai dengan versi `Cargo.toml`.
-- **Deskripsi rilis (dikerjakan langsung oleh orchestrator, bukan omp)**: menambah `RELEASE_NOTES.md` berisi catatan per versi dalam Bahasa Indonesia dan `scripts/release-notes.sh` yang merangkai catatan versi tersebut dengan daftar aset yang benar-benar ada di `dist/`. Workflow menambah langkah `Prepare release body` dan memakai `body_path: release-body.md` pada `softprops/action-gh-release@v3`, sehingga deskripsi GitHub Release selalu sesuai dengan bundle yang dibangun.
-## 3. Hasil Verifikasi YAML & Git
-- **Validasi YAML**: Pemeriksaan sintaks `.github/workflows/build-release.yml` melalui Python `yaml.safe_load` berhasil mendeteksi kunci job yang valid: `['auto_tag', 'build', 'release', 'test']`.
-- **Status Git**: 
+## 3. YAML and Git Verification
+- **YAML validation**: A syntax check of `.github/workflows/build-release.yml` with Python `yaml.safe_load` found the expected job keys: `['auto_tag', 'build', 'release', 'test']`.
+- **Git status**:
   ```text
   Changes not staged for commit:
   	modified:   .github/workflows/build-release.yml
   	modified:   README.md
   ```
-  Statistik perubahan (`git diff --stat`):
+  Change statistics (`git diff --stat`):
   ```text
    .github/workflows/build-release.yml | 51 ++++++++++++++++++++++++++++++++-----
    README.md                           |  2 +-
    2 files changed, 46 insertions(+), 7 deletions(-)
   ```
 
-## 4. Verifikasi Kualitas Kode & Pengujian
-- **Format Check (`cargo fmt`)**: Berjalan sukses tanpa ada kesalahan format (`cargo fmt --all --check` keluar dengan status 0).
-- **Pengujian Workspace (`cargo test`)**: Seluruh rangkaian pengujian berhasil dijalankan:
+## 4. Code Quality and Test Verification
+- **Format check (`cargo fmt`)**: Succeeded with no formatting errors (`cargo fmt --all --check` exited with status 0).
+- **Workspace tests (`cargo test`)**: The full suite passed:
   ```text
   test result: ok. 86 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.99s
   ```
 
-## 5. Catatan Kendala & Mitigasi
-- Tidak ada kendala berarti selama proses penyalinan konfigurasi dan eksekusi pengujian lokal. Kunci lock direktori target diatasi dengan penentuan direktori cache build terisolasi (`CARGO_TARGET_DIR`).
-- `scripts/release-notes.sh` sudah diuji lokal untuk dua kasus: versi yang ada di `RELEASE_NOTES.md` (memakai bagian `## 0.1.9` karena `Cargo.toml` di worktree ini masih `0.1.9`) dan versi yang tidak ada (`v9.9.9` → deskripsi fallback). Keduanya menghasilkan daftar aset dari `dist/` bila tersedia. saat integrasi akhir, `Cargo.toml` akan berada di `0.1.15`, sehingga bagian yang dipakai adalah `## 0.1.15`.
+## 5. Issues and Mitigations
+- There were no significant issues while copying the configuration or running local tests. The target-directory lock was handled by setting an isolated build cache (`CARGO_TARGET_DIR`).
+- `scripts/release-notes.sh` was tested locally with two cases: a version present in `RELEASE_NOTES.md` (using the `## 0.1.9` section because `Cargo.toml` in that worktree was still `0.1.9`) and a missing version (`v9.9.9` → fallback description). Both produced an asset list from `dist/` when available. At final integration, `Cargo.toml` moved to `0.1.15`, so the section used is `## 0.1.15`.
+- **Release bug mitigation**: `softprops/action-gh-release` defaulted to `github.ref_name` as `tag_name`, which would have tagged a `main` push as `main` instead of `vX.Y.Z`. The fix sets `tag_name` explicitly from the `auto_tag` job output and sets `target_commitish` to `${{ github.sha }}`. The action was also upgraded to version 3.
 
-- **Mitigasi Bug Release**: Ditemukan bug di mana `softprops/action-gh-release` secara default menggunakan `github.ref_name` sebagai `tag_name`, sehingga pada branch `main` rilis akan memiliki tag `main` alih-alih `vX.Y.Z`. Perbaikan dilakukan dengan menyetel `tag_name` secara eksplisit menggunakan output dari job `auto_tag` dan menetapkan `target_commitish` ke `${{ github.sha }}`. Serta dilakukan upgrade `action-gh-release` ke versi 3.
-## 6. Kesimpulan & Status Akhir
-Seluruh rangkaian tugas P2E telah diselesaikan sesuai spesifikasi RULES-PHASE2.md dan RULES-RELEASE.md tanpa mengubah file di luar cakupan yang ditentukan. Worktree berada dalam kondisi siap dengan laporan terstruktur di `reports/p2e-report.md`.
+## 6. Conclusion and Final Status
+All P2E tasks were completed according to RULES-PHASE2.md and RULES-RELEASE.md without changing files outside the defined scope. The worktree was left ready, with this structured report at `reports/p2e-report.md`.
 
-## 7. Integrasi akhir di `main`
+## 7. Final Integration on `main`
 
-Hasil worktree diintegrasikan ke `main` sebagai `0.1.15`: workflow final, satu kalimat README, `RELEASE_NOTES.md`, `scripts/release-notes.sh`, dan laporan ini. `Cargo.toml` worktree tidak disalin; versi workspace naik dari `0.1.14` ke `0.1.15`. Verifikasi: `bash -n scripts/release-notes.sh` lolos, YAML memuat job `auto_tag`, `build`, `release`, `test` dengan `cancel-in-progress: false`, body rilis untuk `v0.1.15` mengambil bagian yang benar, `cargo fmt --all --check` bersih, dan `cargo test --workspace` **108 passed, 0 failed**. Push dan rilis masih menunggu konfirmasi pengguna.
+The worktree output was integrated into `main` as `0.1.15`: the final workflow, one README sentence, `RELEASE_NOTES.md`, `scripts/release-notes.sh`, and this report. The worktree `Cargo.toml` was not copied; the workspace version moved from `0.1.14` to `0.1.15`. Verification: `bash -n scripts/release-notes.sh` passed, the YAML contains the `auto_tag`, `build`, `release`, and `test` jobs with `cancel-in-progress: false`, the `v0.1.15` body selected the correct section, `cargo fmt --all --check` was clean, and `cargo test --workspace` reported **108 passed, 0 failed**. Push and release were subsequently approved and completed.

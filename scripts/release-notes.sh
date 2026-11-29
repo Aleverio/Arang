@@ -21,13 +21,13 @@ if [[ -f "$notes_file" ]]; then
     if [[ -n "$section" ]]; then
         printf '%s\n\n' "$section"
     else
-        printf 'Rilis %s.\n\n' "$tag"
+        printf 'Release %s.\n\n' "$tag"
     fi
 else
-    printf 'Rilis %s.\n\n' "$tag"
+    printf 'Release %s.\n\n' "$tag"
 fi
 
-printf '## Aset hasil build\n\n'
+printf '## Build assets\n\n'
 if compgen -G 'dist/*' >/dev/null; then
     for asset in dist/*; do
         name="$(basename "$asset")"
@@ -35,8 +35,8 @@ if compgen -G 'dist/*' >/dev/null; then
         printf -- '- `%s`\n' "$name"
     done
 else
-    printf -- '- Tidak ada aset yang ditemukan di `dist/`.\n'
+    printf -- '- No assets found in `dist/`.\n'
 fi
 
-printf '\nChecksum SHA-256 tersedia di `SHA256SUMS.txt`.\n'
-printf 'Pengguna dapat memasang pembaruan dengan `ar --update`.\n'
+printf '\nSHA-256 checksums are available in `SHA256SUMS.txt`.\n'
+printf 'Users can install updates with `ar --update`.\n'

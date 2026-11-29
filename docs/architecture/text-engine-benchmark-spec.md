@@ -1,87 +1,87 @@
-# Spesifikasi Benchmark — Text Engine: Rope vs Piece Table
+# Benchmark Spec — Text Engine: Rope vs Piece Table
 
 > **Task:** A4 — `a4-text-engine-bench-spec`
 > **Phase:** 0 — Architecture Audit + Feasibility Validation (Arang v0.2)
-> **Status:** Draft (siap review untuk deliverable Phase 0)
+> **Status:** Draft (ready for review as the Phase 0 deliverable)
 
-## Ringkasan
+## Summary
 
-- Spesifikasi benchmark yang **reproducible** untuk memilih text representation awal Arang antara **Rope** (`ropey` 1.6.1) dan **Piece Table**.
-- Sasaran keputusan: apakah Arang cukup dengan optimasi di sekitar `Rope` di Phase 1, atau wajib swap ke Piece Table.
-- Semua workload, metrik, baseline dari source, desain kontrak `TextEngine`, rencana eksperimen, dan kriteria keputusan sudah terpetakan dari kondisi implementasi saat ini.
+- A **reproducible** benchmark spec for choosing Arang's initial text representation between **Rope** (`ropey` 1.6.1) and **Piece Table**.
+- Decision target: whether Arang can stick with optimizations around `Rope` in Phase 1, or must swap to Piece Table.
+- All workloads, metrics, source baseline, `TextEngine` contract design, experiment plan, and decision criteria are mapped from the current implementation state.
 
 ## 1. Workload
 
 ### W1 — Sequential insert (typing burst)
 
-Simulasi burst keystroke. Buffer awal: ~10.000 baris × 80 char.
+Simulates a keystroke burst. Initial buffer: ~10.000 lines × 80 char.
 
-- Insert 200 char berturut-turut di akhir buffer (fast typist).
-- Insert per-keystroke 1 char di posisi cursor acak dalam range kecil.
+- Insert 200 chars consecutively at the end of the buffer (fast typist).
+- Insert 1 char per keystroke at random cursor positions within a small range.
 
-**Catatan:** ini juga memicu perhitungan `time-to-first-edit` setelah burst.
+**Note:** this also triggers `time-to-first-edit` measurement after the burst.
 
 ### W2 — Random insert / delete
 
-- Buffer target: ~1 MB (≈ 10.000 baris).
-- 10.000 operasi acak: insert teks 1–20 char di posisi acak, atau delete range acak.
+- Target buffer: ~1 MB (≈ 10.000 lines).
+- 10.000 random operations: insert 1–20 chars of text at random positions, or delete a random range.
 
 ### W3 — Large-file open
 
-- Buka file besar 5–10 MB (log / fixture generated).
-- Ukur: time-to-first-edit (ms) dari `Buffer::from_file` selesai sampai operasi edit pertama valid, dan peak memory (MB).
+- Open a large 5–10 MB file (generated log / fixture).
+- Measure: time-to-first-edit (ms) from `Buffer::from_file` completing until the first edit operation is valid, and peak memory (MB).
 
 ### W4 — Unicode / emoji / mixed-width
 
-- Buffer berisi emoji (termasuk ZWJ sequences), CJK, combining marks, mixed-width.
-- Insert / delete / slice di boundary char (mis. sebelum/after emoji).
+- Buffer contains emoji (including ZWJ sequences), CJK, combining marks, mixed-width text.
+- Insert / delete / slice at char boundaries (e.g. before/after an emoji).
 
 ### W5 — CRLF
 
-- Operasi insert/delete pada teks CRLF (`normalize_newlines` di `buffer.rs`).
+- Insert/delete operations on CRLF text (`normalize_newlines` in `buffer.rs`).
 
 ### W6 — Undo / redo
 
-- Burst 300 edit → latensi undo/redo tiap langkah (p50/p95).
-- Juga ukur cost snapshot penuh (`Rope::clone`) per edit.
+- Burst of 300 edits → undo/redo latency per step (p50/p95).
+- Also measure full snapshot cost (`Rope::clone`) per edit.
 
 ### W7 — Search
 
-- Throughput scan substring di buffer besar (mis. 1 MB, needle pendek).
-- Baseline: konversi `text()`/`lines()` ke `String` → scan.
+- Substring scan throughput on a large buffer (e.g. 1 MB, short needle).
+- Baseline: convert `text()`/`lines()` to `String` → scan.
 
-## 2. Metrik
+## 2. Metrics
 
-| Metrik | Definisi | Target / ukuran apa |
+| Metric | Definition | Target / what is measured |
 |---|---|---|
-| Latency edit | ms per operasi insert/delete (p50/p95) | ms |
-| Memory peak | peak allocation / RSS saat workload berjalan (MB) | MB |
-| Time-to-first-edit (TTFE) | ms dari buffer ready → edit pertama sukses | ms |
+| Edit latency | ms per insert/delete operation (p50/p95) | ms |
+| Peak memory | peak allocation / RSS while the workload runs (MB) | MB |
+| Time-to-first-edit (TTFE) | ms from buffer ready → first successful edit | ms |
 | Undo/redo latency | ms per undo/redo (p50/p95) | ms |
-| Throughput | ops/s, atau chars/s (insert 1 char) | ops/s |
+| Throughput | ops/s, or chars/s (1-char insert) | ops/s |
 
-Semua latency diukur di lapisan operasi inti (bukan `Instant::now` wrapper editor) untuk memisahkan cost snapshot/history vs cost storage itu sendiri.
+All latency is measured at the core operation layer (not an editor `Instant::now` wrapper) to separate snapshot/history cost from storage cost itself.
 
-## 3. Baseline Kondisi Saat Ini
+## 3. Current Baseline
 
-Semua pointer file:line dari worktree Phase 0 (`wt/a4`).
+All file:line pointers are from the Phase 0 worktree (`wt/a4`).
 
-| # | Komponen | Lokasi | Isi |
+| # | Component | Location | Content |
 |---|---|---|---|
 | 1 | `HISTORY_LIMIT` + `COALESCE` | `crates/arang-core/src/buffer.rs:48-49` | History cap 500; coalesce window 400 ms via `Instant::now()` (wall clock → **non-deterministic**) |
-| 2 | `Rope::clone()` per edit non-coalesced | `crates/arang-core/src/buffer.rs:267-292` | `snapshot()` (fn di `:267`) menyalin `Rope` penuh → clone per edit; `push_history` di `:275`; coalescing bisa skip snapshot |
-| 3 | History cap `Vec::remove(0)` O(n) | `crates/arang-core/src/buffer.rs:48`, `:285-287` | `undo.remove(0)` saat depth > 500 → shift O(n) |
-| 4 | `text()` / `line()` → `String` | `crates/arang-core/src/buffer.rs:109-127` | `rope.to_string()` / `rope.line(i).to_string()` + strip newline → allocasi penuh |
-| 5 | `set_line` dua history step | `crates/arang-core/src/editor.rs:386-396` | delete_range + insert_at → dua undo step (dua snapshot) |
+| 2 | `Rope::clone()` per non-coalesced edit | `crates/arang-core/src/buffer.rs:267-292` | `snapshot()` (fn at `:267`) copies the full `Rope` → clone per edit; `push_history` at `:275`; coalescing can skip the snapshot |
+| 3 | History cap `Vec::remove(0)` O(n) | `crates/arang-core/src/buffer.rs:48`, `:285-287` | `undo.remove(0)` when depth > 500 → O(n) shift |
+| 4 | `text()` / `line()` → `String` | `crates/arang-core/src/buffer.rs:109-127` | `rope.to_string()` / `rope.line(i).to_string()` + strip newline → full allocation |
+| 5 | `set_line` two history steps | `crates/arang-core/src/editor.rs:386-396` | delete_range + insert_at → two undo steps (two snapshots) |
 
-Catatan tambahan:
+Additional notes:
 
-- `ropey` 1.6.1 (`~/.cargo/registry/src/*/ropey-1.6.1/`) sudah memakai **tree-based rope** (`src/tree/`: `Node`, `edit_chunk_at_char`, `remove_char_range`, `split`). Jadi struktur internalnya sudah incremental; yang menjadi beban saat ini adalah **full `Rope::clone()`** di setiap snapshot dan **konversi `String`** di read (`text`/`line`).
-- Coalescing memakai `Instant::now()` (monotonik wall clock) → tidak deterministic untuk benchmark; perlu ganti ke counter/penanda waktu yang deterministik (masalah teknis terkait A5).
+- `ropey` 1.6.1 (`~/.cargo/registry/src/*/ropey-1.6.1/`) already uses a **tree-based rope** (`src/tree/`: `Node`, `edit_chunk_at_char`, `remove_char_range`, `split`). Its internal structure is already incremental; the current overhead is the **full `Rope::clone()`** on every snapshot and the **`String` conversion** on reads (`text`/`line`).
+- Coalescing uses `Instant::now()` (monotonic wall clock) → non-deterministic for benchmarks; it needs to be replaced with a deterministic counter/time marker (technical issue related to A5).
 
-## 4. Desain Kontrak `TextEngine` (untuk swap backend)
+## 4. `TextEngine` Contract Design (for backend swapping)
 
-Untuk memungkinkan dua backend (Rope / Piece Table) di-swap tanpa menyentuh caller lain, proposal kontrak:
+To allow two backends (Rope / Piece Table) to be swapped without touching other callers, the proposed contract:
 
 ```rust
 pub enum Edit {
@@ -102,38 +102,38 @@ pub trait TextEngine {
 }
 ```
 
-Keputusan desain:
+Design decisions:
 
-1. **Indeks berbasis char** (Unicode scalar) — konsisten dengan cursor model Arang (`col` menghitung char, bukan byte/kolom display).
-2. Semua operasi read (`text`, `line`, `slice`) **mengembalikan `String`** — biaya alloc dibakukan di harness benchmark, bukan tersebar di backend.
-3. Backend menyimpan representasi internal sendiri (`Rope` di dalam wrapper `RopeBackend`, Piece Table di wrapper `PieceTableBackend`).
-4. `Buffer` akhirnya menampung `Box<dyn TextEngine>` (atau generik `E: TextEngine`) sehingga swap backend tidak menyentuh logika editor.
+1. **Char-based indexing** (Unicode scalar) — consistent with Arang's cursor model (`col` counts chars, not bytes/display columns).
+2. All read operations (`text`, `line`, `slice`) **return `String`** — allocation cost is standardized in the benchmark harness, not scattered across backends.
+3. Each backend keeps its own internal representation (`Rope` inside the `RopeBackend` wrapper, Piece Table inside the `PieceTableBackend` wrapper).
+4. `Buffer` eventually holds `Box<dyn TextEngine>` (or a generic `E: TextEngine`) so backend swaps do not touch editor logic.
 
-## 5. Rencana Eksperimen
+## 5. Experiment Plan
 
-1. Tambah kontrak `TextEngine` + dua backend di crate baru `arang-text` **atau** modul `arang-core::text`.
-2. Wire backend pertama ke `Buffer` (Rope dulu — tanpa perilaku berubah).
-3. Jalankan benchmark untuk kedua backend pada workload W1–W7.
-4. Bandingkan p50/p95, memory peak, undo/redo, throughput.
+1. Add the `TextEngine` contract + two backends in a new crate `arang-text` **or** an `arang-core::text` module.
+2. Wire the first backend into `Buffer` (Rope first — no behavior change).
+3. Run benchmarks for both backends on workloads W1–W7.
+4. Compare p50/p95, peak memory, undo/redo, throughput.
 
-## 6. Kriteria Keputusan
+## 6. Decision Criteria
 
-- **Pertahankan Rope** bila: p95 insert kecil (< 10k baris) < 1 ms, undo/redo linear terhadap depth, memory peak wajar.
-- **Evaluasi / swap ke Piece Table** bila: p95 insert naik signifikan, memory peak tinggi, atau undo/redo tidak linear.
-- **Tidak swap** bila baseline sudah memuaskan setelah optimasi coalesce/snapshot.
+- **Keep Rope** if: small-insert p95 (< 10k lines) < 1 ms, undo/redo linear in depth, reasonable peak memory.
+- **Evaluate / swap to Piece Table** if: insert p95 rises significantly, peak memory is high, or undo/redo is not linear.
+- **No swap** if the baseline is already satisfactory after coalesce/snapshot optimization.
 
-## 7. Proposal Penggunaan `criterion` (tanpa install)
+## 7. Proposal to Use `criterion` (without installing)
 
-- Tambahkan `crates/arang-core/benches/text_engine.rs` (group: backend `rope` vs `piece`).
+- Add `crates/arang-core/benches/text_engine.rs` (group: `rope` vs `piece` backend).
 - `cargo bench -p arang-core --bench text_engine`.
-- Config awal: `warm_up_time = 3s`, `measurement_time = 10s`, `sample_size = 100`.
-- Custom metric: latency per op + peak memory (sampling `/proc/<pid>/status` VmHWM) karena criterion standar fokus timing.
+- Initial config: `warm_up_time = 3s`, `measurement_time = 10s`, `sample_size = 100`.
+- Custom metrics: latency per op + peak memory (sampling VmHWM from `/proc/<pid>/status`) because standard criterion focuses on timing.
 
-## 8. Kesimpulan Sementara
+## 8. Preliminary Conclusion
 
-- Belum ada data numerik; deliverable ini hanya **spesifikasi** agar ekperimen reproducible.
-- Swap ke Piece Table belum diputuskan; keputusan ditunda sampai hasil benchmark Phase 0 tersedia.
+- No numerical data yet; this deliverable is only the **spec** so the experiment is reproducible.
+- The swap to Piece Table is not decided; the decision is deferred until Phase 0 benchmark results are available.
 
 ---
-**Document Status:** Task A4 — draft spesifikasi benchmark.  
-**Next step:** implementasi crate bench + backend kedua (Task A10 / spike Phase 1).
+**Document Status:** Task A4 — benchmark spec draft.\
+**Next step:** implement the bench crate + second backend (Task A10 / Phase 1 spike).

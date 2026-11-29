@@ -3,49 +3,49 @@
 ## Status
 Accepted (draft review).
 
-## Konteks
-Sebelum membuat crate baru, perlu menegaskan batas layer agar tidak terjadi ketergantungan silang dan Ratatui/Lua bocor ke kernel. Audit dilakukan pada worktree Phase 0.
+## Context
+Before creating a new crate, the layer boundaries must be made explicit to avoid cross-dependencies and prevent Ratatui/Lua from leaking into the kernel. The audit was performed on the Phase 0 worktree.
 
-## Bukti: `arang-core` bebas dari `ratatui`, `crossterm`, `mlua`
-- Pencarian `grep -rn "ratatui|crossterm|mlua" crates/arang-core/` → **0 hasil**.
-- `crates/arang-core/Cargo.toml` dependencies hanya `ropey` dan `unicode-width`.
-- `crates/arang-lua/Cargo.toml` bergantung `arang-core` + `mlua`; `crates/arang-tui/Cargo.toml` bergantung `arang-core` + `arang-lua` + `ratatui` + `crossterm`.
+## Evidence: `arang-core` is free of `ratatui`, `crossterm`, `mlua`
+- Search `grep -rn "ratatui|crossterm|mlua" crates/arang-core/` → **0 results**.
+- `crates/arang-core/Cargo.toml` dependencies are only `ropey` and `unicode-width`.
+- `crates/arang-lua/Cargo.toml` depends on `arang-core` + `mlua`; `crates/arang-tui/Cargo.toml` depends on `arang-core` + `arang-lua` + `ratatui` + `crossterm`.
 
-## Kontrak 5 layer (kontrak, belum wajib jadi crate)
-1. **Kernel** — logika inti editor: buffer, cursor, selection, keymap, history, transaction, event contract, command action. Bebas dari UI/runtime/FS langsung.
-2. **Platform Abstraction (PAL)** — abstraksi FS, clock, terminal/input, threading, resource. Kernel bergantung pada trait PAL, bukan implementasi OS.
-3. **Runtime** — Lua (dan alternatif via kontrak) untuk perilaku: mode, keymap, command, plugin, config. Bergantung pada Kernel + PAL, tidak sebaliknya.
-4. **Component** — LSP, Tree-sitter, search, file explorer, git, dll. Opsional, dimuat sesuai kebutuhan, tidak wajib default.
-5. **Interface** — frontend render/input: Ratatui pertama, GUI/remote/embedded kemungkinan. Bergantung pada kontrak render netral.
+## Contract for 5 layers (a contract, not yet required to be crates)
+1. **Kernel** — core editor logic: buffer, cursor, selection, keymap, history, transaction, event contract, command action. Free of direct UI/runtime/FS access.
+2. **Platform Abstraction (PAL)** — abstraction of FS, clock, terminal/input, threading, resource. The kernel depends on PAL traits, not on OS implementations.
+3. **Runtime** — Lua (and alternatives via contract) for behavior: mode, keymap, command, plugin, config. Depends on Kernel + PAL, not the other way around.
+4. **Component** — LSP, Tree-sitter, search, file explorer, git, etc. Optional, loaded as needed, not required by default.
+5. **Interface** — render/input frontend: Ratatui first, with GUI/remote/embedded possible. Depends on a neutral render contract.
 
-## Pemetaan 4 crate sekarang ke layer
-| Crate | Layer utama | Catatan |
+## Mapping of the current 4 crates to layers
+| Crate | Main layer | Notes |
 |---|---|---|
-| `arang-core` | Kernel | Bebas ratatui/crossterm/mlua; mengandung FS? audit A2. |
-| `arang-lua` | Runtime | Memiliki `ViewData`/`DrawOp`/`Segment` (render.rs) → coupling ke Interface. |
-| `arang-tui` | Interface | Memanggil `Host::prepare_view` langsung. |
-| `arang` (bin) | Composition root | Menyusun core+lua+tui. |
+| `arang-core` | Kernel | Free of ratatui/crossterm/mlua; does it contain FS? audit A2. |
+| `arang-lua` | Runtime | Holds `ViewData`/`DrawOp`/`Segment` (render.rs) → coupling to Interface. |
+| `arang-tui` | Interface | Calls `Host::prepare_view` directly. |
+| `arang` (bin) | Composition root | Composes core+lua+tui. |
 
-## Risiko coupling yang tercatat
-- Kontrak render `ViewData` masih dimiliki `arang-lua` (`crates/arang-lua/src/render.rs:47-109`).
-- TUI memanggil `Host::prepare_view` langsung (`crates/arang-tui/src/app.rs:55-59`).
-- Akibat: frontend tidak bisa diganti tanpa menyentuh crate Lua; kontrak render tidak netral.
+## Recorded coupling risks
+- The `ViewData` render contract is still owned by `arang-lua` (`crates/arang-lua/src/render.rs:47-109`).
+- The TUI calls `Host::prepare_view` directly (`crates/arang-tui/src/app.rs:55-59`).
+- Consequence: the frontend cannot be swapped without touching the Lua crate; the render contract is not neutral.
 
-## Rekomendasi crate baru Phase 1 (maks. 3)
-1. `arang-render` (atau modul `arang-core::view`): pindahkan `ViewData`/`DrawOp`/`Segment` ke kontrak netral di luar Lua. Prioritas tinggi karena memutus coupling Interface↔Runtime.
-2. `arang-pal`: trait PAL minimal (fs, clock, terminal/input, resource) agar `arang-core` tetap bebas FS langsung.
-3. `arang-event` (opsional, bisa ditunda): typed event + subscription lifecycle. Boleh digabung ke core bila batas belum jelas.
+## Recommended new crates for Phase 1 (max. 3)
+1. `arang-render` (or module `arang-core::view`): move `ViewData`/`DrawOp`/`Segment` to a neutral contract outside Lua. High priority because it breaks the Interface↔Runtime coupling.
+2. `arang-pal`: minimal PAL traits (fs, clock, terminal/input, resource) so `arang-core` stays free of direct FS access.
+3. `arang-event` (optional, can be deferred): typed event + subscription lifecycle. May be merged into core if the boundary is not yet clear.
 
-Tidak membuat 21 crate sekaligus; crate baru hanya bila batas tanggung jawab jelas dan memberi manfaat nyata.
+Do not create 21 crates at once; a new crate is justified only when the responsibility boundary is clear and it provides a real benefit.
 
-## Checklist verifikasi 10 acceptance criteria PRD
-1. Editor dapat dipasang dan langsung digunakan → smoke run binary `ar` + test build.
-2. Kernel punya pemisahan tanggung jawab jelas → ADR ini + dependency graph Cargo.
-3. Text engine lulus pengujian integritas → suite test buffer (lihat A4/A10).
-4. Undo/redo konsisten → property test (A5/A10).
-5. Lua mengendalikan perilaku lewat API → integration test runtime (11 test).
-6. Ratatui bukan ketergantungan seluruh kernel → `arang-core` Cargo.toml tidak memuat ratatui.
-7. Komponen opsional tidak wajib dimuat → build profile / feature flags (A2/A7).
-8. Arsitektur memungkinkan ekstensi → manifest + capability (A3/A9).
-9. Spesifikasi interoperabilitas terdokumentasi → `docs/specifications/*` (A9).
-10. Performa terukur via benchmark reproducible → spec A4 + bench harness A10.
+## Verification checklist for the 10 PRD acceptance criteria
+1. Editor can be installed and used immediately → smoke run binary `ar` + test build.
+2. Kernel has a clear separation of responsibilities → this ADR + Cargo dependency graph.
+3. Text engine passes integrity testing → buffer test suite (see A4/A10).
+4. Undo/redo is consistent → property test (A5/A10).
+5. Lua controls behavior via the API → runtime integration test (11 tests).
+6. Ratatui is not a dependency of the whole kernel → `arang-core` Cargo.toml does not include ratatui.
+7. Optional components are not required to load → build profile / feature flags (A2/A7).
+8. Architecture allows extension → manifest + capability (A3/A9).
+9. Interoperability specification is documented → `docs/specifications/*` (A9).
+10. Performance is measurable via reproducible benchmark → spec A4 + bench harness A10.

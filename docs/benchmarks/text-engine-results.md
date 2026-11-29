@@ -1,15 +1,15 @@
-# Hasil Benchmark Text Engine — Baseline Rope & Inverse-Op History
+# Text Engine Benchmark Results — Rope & Inverse-Op History Baseline
 
-- **Tanggal (UTC):** 2026-11-29
+- **Date (UTC):** 2026-11-29
 - **Task:** P1F — Benchmark & Regression Harness
-- **Spesifikasi mesin (`uname -a`):** `Linux OneBest 7.3.6-3-cachyos #1 SMP PREEMPT_DYNAMIC Fri, 27 Nov 2026 07:43:35 +0000 x86_64 GNU/Linux`
+- **Machine spec (`uname -a`):** `Linux OneBest 7.3.6-3-cachyos #1 SMP PREEMPT_DYNAMIC Fri, 27 Nov 2026 07:43:35 +0000 x86_64 GNU/Linux`
 - **Command:** `cargo run -p arang-core --example text_bench --release`
 
-## Status Keputusan Backend (Rope vs Piece Table)
+## Backend Decision Status (Rope vs Piece Table)
 
-Dokumen ini mencatat **baseline implementasi saat ini: `ropey::Rope` + inverse-operation `History`**.
+This document records the **current implementation baseline: `ropey::Rope` + inverse-operation `History`**.
 
-**Keputusan Rope vs Piece Table DITUNDA.** Backend kedua (Piece Table) belum diimplementasikan sehingga belum ada perbandingan head-to-head. Tidak ada klaim pemenang di dokumen ini.
+**The Rope vs Piece Table decision is DEFERRED.** The second backend (Piece Table) is not implemented yet, so there is no head-to-head comparison. This document makes no claim of a winner.
 
 ## Raw Output (`cargo run -p arang-core --example text_bench --release`)
 
@@ -32,16 +32,16 @@ W7   | Substring scan (~1 MB buffer)          |      30 |    0.3939 |    0.4140 
 Peak RSS (VmHWM): 12.15 MB
 ```
 
-## Threshold Regresi (terhadap baseline di atas)
+## Regression Thresholds (against the baseline above)
 
-| Metrik | Baseline terukur | Batas regresi (toleransi) |
+| Metric | Measured baseline | Regression limit (tolerance) |
 |---|---|---|
-| TTFE p95 (`Buffer::new -> first insert`) | `0.0066 ms` | Tidak lebih lambat > 10% (atau tetap < `0.01 ms` pada host sekelasnya) |
-| W1 p95 (`Sequential insert 5000 chars`) | `20.6343 ms` | Maksimal +10% (`<= 22.6977 ms`) |
-| W2 p95 (`Random insert/delete 2000 ops`) | `15.2468 ms` | Maksimal +10% (`<= 16.7715 ms`) |
-| W3 p95 (`Large-file open 3 MB + TTFE`) | `6.4422 ms` | Maksimal +10% (`<= 7.0864 ms`) |
-| W4 p95 (`Unicode/emoji middle edits 1000 ops`) | `10.1059 ms` | Maksimal +10% (`<= 11.1165 ms`) |
-| W5 p95 (`CRLF normalize + 500 line ops`) | `4.0920 ms` | Maksimal +10% (`<= 4.5012 ms`) |
-| W6 p95 (`Undo/redo 200 non-coalesced cycles`) | `1.5960 ms` | Maksimal +10% (`<= 1.7556 ms`) |
-| W7 p95 (`Substring scan ~1 MB buffer`) | `0.4140 ms` | Maksimal +10% (`<= 0.4554 ms`) |
-| Peak RSS (`VmHWM`) | `12.15 MB` | Maksimal +15% (`<= 13.97 MB`) |
+| TTFE p95 (`Buffer::new -> first insert`) | `0.0066 ms` | No more than 10% slower (or still < `0.01 ms` on a comparable host) |
+| W1 p95 (`Sequential insert 5000 chars`) | `20.6343 ms` | At most +10% (`<= 22.6977 ms`) |
+| W2 p95 (`Random insert/delete 2000 ops`) | `15.2468 ms` | At most +10% (`<= 16.7715 ms`) |
+| W3 p95 (`Large-file open 3 MB + TTFE`) | `6.4422 ms` | At most +10% (`<= 7.0864 ms`) |
+| W4 p95 (`Unicode/emoji middle edits 1000 ops`) | `10.1059 ms` | At most +10% (`<= 11.1165 ms`) |
+| W5 p95 (`CRLF normalize + 500 line ops`) | `4.0920 ms` | At most +10% (`<= 4.5012 ms`) |
+| W6 p95 (`Undo/redo 200 non-coalesced cycles`) | `1.5960 ms` | At most +10% (`<= 1.7556 ms`) |
+| W7 p95 (`Substring scan ~1 MB buffer`) | `0.4140 ms` | At most +10% (`<= 0.4554 ms`) |
+| Peak RSS (`VmHWM`) | `12.15 MB` | At most +15% (`<= 13.97 MB`) |

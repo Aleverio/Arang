@@ -375,7 +375,7 @@ pub type ContextFilter = String;
 pub struct CommandDescriptor {
     /// Namespaced stable id: `arang.*` core, `plugin.<module-id>.*` extension.
     pub id: CommandId,
-    /// User-facing label (host/UI fills in; e.g. Bahasa Indonesia).
+    /// User-facing label (filled in by the host/UI).
     pub title: String,
     pub description: Option<String>,
     /// Discovery group, e.g. `Buffer`, `Plugin: foo`.

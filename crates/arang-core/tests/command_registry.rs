@@ -202,13 +202,13 @@ fn authorize_uses_grants_and_reports_unknown_ids() {
 fn scoped_capabilities_roundtrip_and_reject_empty_scope() {
     let cases = [
         (
-            Capability::FsReadScope("~/proyek".into()),
-            "fs.read:~/proyek",
+            Capability::FsReadScope("~/project".into()),
+            "fs.read:~/project",
         ),
         (Capability::FsWriteScope("/tmp".into()), "fs.write:/tmp"),
         (
-            Capability::FsListScope("plugin.catatan".into()),
-            "fs.list:plugin.catatan",
+            Capability::FsListScope("plugin.notes".into()),
+            "fs.list:plugin.notes",
         ),
     ];
     for (cap, name) in &cases {

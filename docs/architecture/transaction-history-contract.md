@@ -1,66 +1,66 @@
-# Kontrak Transaksi & History — Arang Phase 0
+# Transaction Contract & History — Arang Phase 0
 
-| Metadata | Nilai |
+| Metadata | Value |
 |---|---|
 | Task | A5 — `a5-transaction-contract` |
-| Status | Draft audit + desain kontrak (Phase 0) |
-| Target implementasi | Phase 1 — Kernel Foundation |
-| Cakupan | `arang-core` (`buffer`, `editor`), API Lua `arang.buffer`, event `buffer:change` |
-| Tidak mencakup | Implementasi nyata, dependency baru, benchmark Rope vs Piece Table (lihat A4) |
+| Status | Audit draft + contract design (Phase 0) |
+| Target implementation | Phase 1 — Kernel Foundation |
+| Scope | `arang-core` (`buffer`, `editor`), Lua API `arang.buffer`, `buffer:change` event |
+| Out of scope | Actual implementation, new dependencies, Rope vs Piece Table benchmark (see A4) |
 
-Dokumen ini kontrak, bukan kode. Tujuannya supaya Parallel Rewrite punya satu definisi
-tentang "satu edit = satu undo step" sebelum backend text engine diganti.
-
----
-
-## 1. Ringkasan
-
-Kondisi sekarang: history Arang adalah **snapshot `Rope` penuh per edit**, dengan
-coalescing berbasis `Instant::now()`. `Editor::set_line` melakukan delete + insert
-terpisah sehingga butuh dua kali undo untuk satu perubahan baris. Kontrak yang
-diajukan: **Transaction = satu commit = satu undo step**, history menyimpan
-inverse operasi (bukan seluruh teks), dan clock disuntikkan supaya perilaku
-history deterministik di test.
-
-Keputusan utama:
-
-- `Operation` dinyatakan dalam char offset + teks, bukan tipe `ropey`, supaya
-  backend Rope/Piece Table dari A4 bisa di-swap.
-- Snapshot hanya untuk baseline/reset/checkpoint eksplisit, bukan jalur edit harian.
-- Grouping eksplisit di core; coalescing hanya untuk `Typing`, memakai `Tick`
-  dari clock yang bisa difake.
-- Lua melihat transaksi sebagai closure `arang.buffer.transaction(fn)`; tidak
-  melihat `Commit`, inverse op, atau `Rope`.
+This document is a contract, not code. Its goal is for the Parallel Rewrite to have one definition
+of "one edit = one undo step" before the text engine backend is replaced.
 
 ---
 
-## 2. Bukti kondisi sekarang (audit file:line)
+## 1. Summary
 
-| Fakta | Bukti |
+Current state: Arang's history is a **full `Rope` snapshot per edit**, with
+coalescing based on `Instant::now()`. `Editor::set_line` performs a separate delete + insert,
+so one line change requires two undos. The proposed
+contract: **Transaction = one commit = one undo step**, history stores
+inverse operations (not the entire text), and the clock is injected so history
+behavior is deterministic in tests.
+
+Key decisions:
+
+- `Operation` is expressed in char offsets + text, not `ropey` types, so the
+  Rope/Piece Table backend from A4 can be swapped.
+- Snapshots are only for baseline/reset/explicit checkpoint, not the everyday edit path.
+- Explicit grouping in the core; coalescing only for `Typing`, using `Tick`
+  from a clock that can be faked.
+- Lua sees a transaction as the closure `arang.buffer.transaction(fn)`; it does not
+  see `Commit`, inverse ops, or `Rope`.
+
+---
+
+## 2. Evidence of current state (file:line audit)
+
+| Fact | Evidence |
 |---|---|
-| History berupa `Vec<Snapshot>` berisi `Rope` clone | `crates/arang-core/src/buffer.rs:41-46`, `:63-66`, `:267-273` |
-| Setiap edit (non-coalesced) push snapshot penuh | `buffer.rs:169-174` (`replace_text`), `:180-195` (`insert_at`), `:198-220` (`delete_range`), `:275-292` (`push_history`) |
-| Batas 500, eviction pakai `Vec::remove(0)` O(n) | `buffer.rs:48`, `:285-287` |
-| Coalescing pakai `Instant::now()` + jendela 400 ms | `buffer.rs:5`, `:49`, `:277-282` |
-| `redo` tidak punya batas; di-clear tiap push | `buffer.rs:64`, `:289`, `:314-323` |
-| `undo`/`redo` pasang-sutur snapshot, kembalikan cursor + `modified` | `buffer.rs:294-323` |
-| `set_line` = `delete_range` lalu `insert_at` | `crates/arang-core/src/editor.rs:386-396` |
-| `version` naik tiap `push_history`, dipakai host untuk `buffer:change` | `buffer.rs:276`; `editor.rs:86-99`; `crates/arang-lua/src/host.rs:411-418` |
-| `save()` mengubah `rope` (tambah `\n`) tanpa history/version | `buffer.rs:373-390` |
-| `set_text_clean()` menghapus history tanpa catatan | `buffer.rs:396-402` |
-| Test undo sekarang hanya roundtrip + coalescing dasar | `buffer.rs:472-491`; `crates/arang-lua/tests/runtime.rs:117-123` |
-| Error kernel sudah cukup: `Message`, `Invalid`, `NotFound`, `Io` | `crates/arang-core/src/error.rs:5-25` |
-| Tidak ada dev-dependency property test | `Cargo.toml` (workspace deps saja), `crates/arang-core/Cargo.toml` |
+| History is a `Vec<Snapshot>` containing `Rope` clones | `crates/arang-core/src/buffer.rs:41-46`, `:63-66`, `:267-273` |
+| Every edit (non-coalesced) pushes a full snapshot | `buffer.rs:169-174` (`replace_text`), `:180-195` (`insert_at`), `:198-220` (`delete_range`), `:275-292` (`push_history`) |
+| Limit of 500, eviction uses `Vec::remove(0)` O(n) | `buffer.rs:48`, `:285-287` |
+| Coalescing uses `Instant::now()` + a 400 ms window | `buffer.rs:5`, `:49`, `:277-282` |
+| `redo` has no limit; cleared on every push | `buffer.rs:64`, `:289`, `:314-323` |
+| `undo`/`redo` swap snapshots, restore cursor + `modified` | `buffer.rs:294-323` |
+| `set_line` = `delete_range` then `insert_at` | `crates/arang-core/src/editor.rs:386-396` |
+| `version` increases on every `push_history`, used by the host for `buffer:change` | `buffer.rs:276`; `editor.rs:86-99`; `crates/arang-lua/src/host.rs:411-418` |
+| `save()` mutates `rope` (adds `\n`) without history/version | `buffer.rs:373-390` |
+| `set_text_clean()` clears history without a note | `buffer.rs:396-402` |
+| Current undo tests only cover roundtrip + basic coalescing | `buffer.rs:472-491`; `crates/arang-lua/tests/runtime.rs:117-123` |
+| Kernel errors are sufficient: `Message`, `Invalid`, `NotFound`, `Io` | `crates/arang-core/src/error.rs:5-25` |
+| No property-test dev-dependency | `Cargo.toml` (workspace deps only), `crates/arang-core/Cargo.toml` |
 
-Tidak ada struktur `Operation`, `Transaction`, `History`, atau `Snapshot` publik
-di `crates/arang-core/src/lib.rs:8-21`. `Snapshot` adalah struct privat di
+There are no public `Operation`, `Transaction`, `History`, or `Snapshot` structs
+in `crates/arang-core/src/lib.rs:8-21`. `Snapshot` is a private struct in
 `buffer.rs`.
 
 ---
 
-## 3. Masalah yang harus diselesaikan
+## 3. Problems to solve
 
-### M1 — `set_line` bukan atomik (history integrity)
+### M1 — `set_line` is not atomic (history integrity)
 
 `editor.rs:386-396`:
 
@@ -69,119 +69,119 @@ buffer.delete_range(start, end); // push_history(Delete)
 buffer.insert_at(start, &text);  // push_history(Insert)
 ```
 
-`EditKind::Delete` lalu `EditKind::Insert` berbeda, jadi `push_history` tidak
-menggabungkan keduanya (`buffer.rs:278-282`). Dari "abc" ke "xyz":
+`EditKind::Delete` followed by `EditKind::Insert` are different, so `push_history` does not
+merge them (`buffer.rs:278-282`). From "abc" to "xyz":
 
-- undo #1 → "" (snapshot sebelum insert),
-- undo #2 → "abc" (snapshot sebelum delete).
+- undo #1 → "" (snapshot before insert),
+- undo #2 → "abc" (snapshot before delete).
 
-Satu aksi Lua `arang.buffer.set_line(1, "xyz")` (`crates/arang-lua/src/api.rs:458-467`)
-membutuhkan dua undo. Ini melanggar ekspektasi "satu perintah = satu langkah undo".
+A single Lua action `arang.buffer.set_line(1, "xyz")` (`crates/arang-lua/src/api.rs:458-467`)
+requires two undos. This violates the expectation of "one command = one undo step".
 
-Catatan: kalau baris kosong atau teks kosong, salah satu operasi early-return,
-jadi jumlah step jadi 1. Inkonsistensi ini sendiri sudah cukup untuk bikin test
-flaky kalau tidak dibuat kontrak eksplisit.
+Note: if the line is empty or the text is empty, one of the operations returns early,
+so the step count becomes 1. This inconsistency alone is enough to make tests
+flaky if an explicit contract is not written.
 
-### M2 — Snapshot penuh per edit (memory + latency)
+### M2 — Full snapshot per edit (memory + latency)
 
-`buffer.rs:267-273` meng-clone seluruh `Rope` setiap commit. Untuk file besar,
-biaya edit naik linear terhadap ukuran dokumen. Ini sudah dicatat juga di A4
-sebagai baseline benchmark. Desain transaction harus menghilangkan clone penuh
-dari jalur edit biasa; kalau tidak, benchmark Rope vs Piece Table akan mengukur
-biaya snapshot, bukan biaya engine.
+`buffer.rs:267-273` clones the entire `Rope` on every commit. For large files,
+edit cost grows linearly with document size. This is also noted in A4
+as the benchmark baseline. The transaction design must eliminate full clones
+from the normal edit path; otherwise, the Rope vs Piece Table benchmark will measure
+snapshot cost, not engine cost.
 
-### M3 — Clock nyata di dalam core (non-deterministik)
+### M3 — Real clock in the core (non-deterministic)
 
-`buffer.rs:277-282` memakai `Instant::now()` untuk memutuskan coalescing. Dua
-run dengan event sequence identik bisa menghasilkan jumlah commit berbeda
-tergantung scheduler, GC, atau kecepatan mesin. Test coalescing sekarang
-(`buffer.rs:472-480`) hanya lolos karena tiga insert terjadi dalam <400 ms —
-bukan karena perilaku dijamin.
+`buffer.rs:277-282` uses `Instant::now()` to decide coalescing. Two
+runs with identical event sequences can produce different commit counts
+depending on the scheduler, GC, or machine speed. The current coalescing test
+(`buffer.rs:472-480`) only passes because three inserts occur within <400 ms —
+not because the behavior is guaranteed.
 
-### M4 — Batas history tidak simetris dan mahal
+### M4 — History limit is asymmetric and expensive
 
-`HISTORY_LIMIT = 500` hanya dipakai untuk `undo`; `redo` tidak dibatasi
-(`buffer.rs:48`, `:285-287`, `:314-323`). Eviction `Vec::remove(0)` menggeser
-500 elemen tiap kali melewati batas. Setelah undo dan edit baru, `redo.clear()`
-membuang masa depan tanpa catatan — ini memang perilaku editor umum, tapi
-kontraknya harus ditulis supaya tidak berubah tidak sengaja saat refactor.
+`HISTORY_LIMIT = 500` is only used for `undo`; `redo` is unbounded
+(`buffer.rs:48`, `:285-287`, `:314-323`). `Vec::remove(0)` eviction shifts
+500 elements every time the limit is exceeded. After an undo and a new edit, `redo.clear()`
+discards the future without a note — this is indeed common editor behavior, but
+the contract must be written down so it does not change accidentally during a refactor.
 
-### M5 — Tidak ada atomicity untuk operasi majemuk
+### M5 — No atomicity for compound operations
 
-`delete_range` dan `insert_at` bersedia dipanggil terpisah. Tidak ada mekanisme
-"semua op sukses atau tidak sama sekali". Sekarang kedua operasi itu infallible,
-tetapi begitu engine diganti (A4) atau ada validasi allocation/error baru,
-partial edit bisa masuk ke buffer tanpa commit yang konsisten. `Editor::set_line`
-juga memanggil `touch()` sekali (`editor.rs:394`), sementara `version` naik dua
-kali — event `buffer:change` hanya terbit sekali, tapi history bilang dua edit.
+`delete_range` and `insert_at` can be called separately. There is no mechanism
+for "all ops succeed or none do". Currently both operations are infallible,
+but once the engine is replaced (A4) or new allocation/error validation is added,
+a partial edit could enter the buffer without a consistent commit. `Editor::set_line`
+also calls `touch()` once (`editor.rs:394`), while `version` increases twice —
+the `buffer:change` event fires only once, but history says there were two edits.
 
-### M6 — Mutasi senyap saat `save()`
+### M6 — Silent mutation during `save()`
 
-`buffer.rs:378-384` menambah `\n` ke `rope` kalau file tidak diakhiri newline,
-tanpa `push_history()` dan tanpa bump `version`. Artinya undo tidak bisa
-mengembalikan state sebelum save, dan host tidak mengira content berubah.
-Ini bukan bug prioritas Phase 0, tapi kontrak harus menyebut apakah ini
-"non-undoable normalization" atau operasi tersembunyi. Rekomendasi:
-jadikan explicit `Operation::SetText` yang ditandai `CommitKind::Programmatic`
-atau pindahkan normalisasi ke writer saja (teks buffer tidak berubah).
+`buffer.rs:378-384` adds `\n` to `rope` if the file does not end with a newline,
+without `push_history()` and without bumping `version`. This means undo cannot
+restore the pre-save state, and the host does not think the content changed.
+This is not a Phase 0 priority bug, but the contract must state whether this is
+"non-undoable normalization" or a hidden operation. Recommendation:
+make it an explicit `Operation::SetText` marked `CommitKind::Programmatic`,
+or move normalization to the writer only (buffer text unchanged).
 
-### M7 — History lintas buffer belum ada konsep
+### M7 — Cross-buffer history is not yet conceptualized
 
-`Editor` punya banyak buffer (`editor.rs:40-56`), tetapi tiap `undo(id)`
-hanya menyentuh satu buffer (`editor.rs:344-360`). Kalau nanti ada perintah
-"hapus 3 buffer sekaligus", tidak ada cara membuat satu undo step yang
-mencakup ketiganya. Kontrak di bawah menyediakan `Transaction` multi-buffer,
-tetapi Phase 1 boleh mengimplementasikan satu buffer dulu.
+`Editor` has multiple buffers (`editor.rs:40-56`), but each `undo(id)`
+touches only one buffer (`editor.rs:344-360`). If a command like
+"delete 3 buffers at once" is added later, there is no way to create a single undo step
+covering all three. The contract below provides a multi-buffer `Transaction`,
+but Phase 1 may implement the single-buffer case first.
 
 ---
 
-## 4. Definisi kontrak
+## 4. Contract definitions
 
-### 4.1 `Operation` — unit terkecil yang bisa dibalik
+### 4.1 `Operation` — smallest reversible unit
 
-Char offset dipilih karena konversi cursor→char sudah ada di
-`buffer.rs:137-155`, dan `ropey` juga memakai char index. Bukan byte, bukan
-display cell (itu urusan `util::display_col`).
+Char offsets are chosen because the cursor→char conversion already exists in
+`buffer.rs:137-155`, and `ropey` also uses char indices. Not bytes, not
+display cells (that is the job of `util::display_col`).
 
 ```rust
-pub type Offset = usize; // char index, bukan byte / display cell
+pub type Offset = usize; // char index, not byte / display cell
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operation {
-    /// Insert text di `at`.
+    /// Insert text at `at`.
     Insert { at: Offset, text: Arc<str> },
-    /// Hapus `len` char mulai `at`. Teks hasil hapus disimpan sebagai inverse.
+    /// Delete `len` chars starting at `at`. The removed text is stored as the inverse.
     Delete { at: Offset, len: Offset },
-    /// Replace satu rentang. Ini *satu* operasi, bukan Delete + Insert.
+    /// Replace one range. This is *one* operation, not Delete + Insert.
     Replace { at: Offset, len: Offset, text: Arc<str> },
-    /// Bulk load / reset eksplisit. Bukan untuk edit interactive.
+    /// Explicit bulk load / reset. Not for interactive editing.
     SetText { text: Arc<str> },
 }
 ```
 
-`Arc<str>` dipakai supaya teks bisa dibagikan antara operasi dan inverse tanpa
-meng-clone isi buffer. `Delete` tidak menyimpan teks di `Operation`, tetapi
-`AppliedOperation` menyimpan inverse yang berisi teks yang benar-benar terhapus.
+`Arc<str>` is used so text can be shared between an operation and its inverse without
+cloning the buffer contents. `Delete` does not store text in `Operation`, but
+`AppliedOperation` stores the inverse containing the text that was actually removed.
 
 ```rust
 #[derive(Clone, Debug)]
 pub struct AppliedOperation {
     pub forward: Operation,
-    pub inverse: Operation, // Insert(at, removed_text) untuk Delete/Replace
+    pub inverse: Operation, // Insert(at, removed_text) for Delete/Replace
     pub cursor_before: Cursor,
     pub cursor_after: Cursor,
 }
 ```
 
-Aturan penerapan: engine membaca state **sebelum** operasi, menghitung
-`inverse`, lalu mutasi. Kalau mutasi gagal, state tidak berubah dan tidak ada
-`AppliedOperation` yang masuk history.
+Application rule: the engine reads the state **before** the operation, computes
+`inverse`, then mutates. If the mutation fails, the state is unchanged and no
+`AppliedOperation` enters history.
 
-### 4.2 `Transaction` — satu commit, satu undo step
+### 4.2 `Transaction` — one commit, one undo step
 
 ```rust
 pub struct Transaction<'a> {
-    engine: &'a mut dyn TextEngine, // konsep dari A4; Phase 1 boleh Buffer
+    engine: &'a mut dyn TextEngine, // concept from A4; Phase 1 may use Buffer
     ops: Vec<AppliedOperation>,
     kind: CommitKind,
     group: Option<GroupId>,
@@ -192,49 +192,49 @@ pub struct Transaction<'a> {
 
 pub enum CommitKind {
     Typing,       // boleh coalesce
-    Command,      // dari Lua command / keymap; tidak coalesce
-    Programmatic, // load, save, plugin; tidak coalesce
+    Command,      // from Lua command / keymap; not coalesced
+    Programmatic, // load, save, plugin; not coalesced
     Checkpoint,   // pakai snapshot, lihat §4.4
 }
 ```
 
-API inti:
+Core API:
 
 - `Transaction::insert(&mut self, at, text) -> Result<(), Error>`
 - `Transaction::delete(&mut self, at, len) -> Result<String, Error>`
 - `Transaction::replace(&mut self, at, len, text) -> Result<(), Error>`
-- `Transaction::commit(self) -> Result<Option<CommitId>, Error>` — `None` untuk
-  transaksi tanpa perubahan teks.
-- `Transaction::abort(self)` — rollback semua op yang sudah diterapkan.
+- `Transaction::commit(self) -> Result<Option<CommitId>, Error>` — `None` for a
+  transaction with no text changes.
+- `Transaction::abort(self)` — roll back all ops already applied.
 
-Semua method mengembalikan `arang_core::Result`; tidak ada error type baru di
-Lua. Error yang dipakai: `Error::Invalid` untuk transaksi aktif/range tidak
-valid, `Error::NotFound` untuk undo/redo pada history kosong.
+All methods return `arang_core::Result`; there is no new error type in
+Lua. Errors used: `Error::Invalid` for an active transaction/invalid range,
+`Error::NotFound` for undo/redo on empty history.
 
-Invarian:
+Invariants:
 
-1. Satu `Transaction` yang di-commit menghasilkan **tepat satu** `Commit` di
-   history, berapapun jumlah `Operation` di dalamnya.
-2. Transaksi tanpa perubahan teks tidak menghasilkan commit dan tidak menaikkan
+1. One committed `Transaction` produces **exactly one** `Commit` in
+   history, regardless of the number of `Operation`s inside it.
+2. A transaction with no text changes produces no commit and does not increase
    `version`.
-3. Nested transaction **flatten** ke transaksi terluar: inner `commit()`
-   hanya menandai selesai, bukan push history. Ini mencegah helper Lua bikin
-   undo step tambahan.
-4. Cursor dan `modified` sebelum transaksi disimpan di `Commit` dan
-   dikembalikan saat undo. Perpindahan cursor saja bukan edit dan tidak
-   masuk history.
-5. Transaksi tidak boleh hidup lintas tick event loop Lua. `Host::after_call`
-   (`host.rs:411-418`) boleh menolak/melaporkan transaksi yang masih terbuka.
-6. `version` dinaikkan **sekali per commit**, bukan sekali per operasi. Event
-   `buffer:change` tetap satu per tick seperti sekarang.
+3. Nested transactions **flatten** into the outermost transaction: an inner `commit()`
+   only marks completion, it does not push history. This prevents Lua helpers from creating
+   extra undo steps.
+4. The cursor and `modified` before the transaction are stored in `Commit` and
+   restored on undo. A cursor move alone is not an edit and does not
+   enter history.
+5. A transaction must not survive across a tick of the Lua event loop. `Host::after_call`
+   (`host.rs:411-418`) may reject/report a transaction that is still open.
+6. `version` is increased **once per commit**, not once per operation. The
+   `buffer:change` event remains one per tick, as now.
 
-### 4.3 `History` — struktur data dan aturan commit
+### 4.3 `History` — data structure and commit rules
 
 ```rust
 pub struct Commit {
     pub id: CommitId,
     pub kind: CommitKind,
-    pub ops: Vec<AppliedOperation>, // urutan apply
+    pub ops: Vec<AppliedOperation>, // application order
     pub cursor_before: Cursor,
     pub cursor_after: Cursor,
     pub modified_before: bool,
@@ -244,36 +244,36 @@ pub struct Commit {
 }
 
 pub struct History {
-    undo: VecDeque<Commit>, // ganti Vec::remove(0) di buffer.rs:285-287
+    undo: VecDeque<Commit>, // replacing Vec::remove(0) in buffer.rs:285-287
     redo: VecDeque<Commit>,
-    limit: usize,                  // 500, symetris untuk undo & redo
+    limit: usize,                  // 500, symmetric for undo & redo
     last: Option<CommitMeta>,      // kind, tick, buffer id, group
     clock: Box<dyn Clock>,
 }
 ```
 
-Perilaku:
+Behavior:
 
-- `commit(tx)`: push ke `undo`, clear `redo`, simpan `last`. Kalau `undo.len() >
-  limit`, pop_depan O(1). `redo` juga dibatasi `limit` dengan aturan sama.
-- `undo()`: pop belakang `undo`, balikkan `ops` dalam urutan **reverse**, push
-  commit yang bersangkutan ke `redo`, kembalikan `cursor_before` dan
+- `commit(tx)`: push to `undo`, clear `redo`, save `last`. If `undo.len() >
+  limit`, pop from the front in O(1). `redo` is also limited by `limit` with the same rule.
+- `undo()`: pop from the back of `undo`, invert `ops` in **reverse** order, push
+  the corresponding commit to `redo`, restore `cursor_before` and
   `modified_before`.
-- `redo()`: pop belakang `redo`, apply `ops` urutan **original**, push balik ke
+- `redo()`: pop from the back of `redo`, apply `ops` in **original** order, push back to
   `undo`.
-- `undo`/`redo` mengembalikan `Result<bool>` di layer `Editor` untuk kompatibilitas
-  dengan API sekarang (`editor.rs:344-360`, `api.rs:610-624`).
-- Error saat undo/redo tidak boleh memakan commit: commit baru dikembalikan ke
-  stack kalau restore gagal di tengah jalan.
-- Commit yang baru dibuat selalu memutus coalescing (state `last` di-reset),
-  sama seperti `restore()` sekarang men-reset `last_kind`/`last_edit`
+- `undo`/`redo` return `Result<bool>` at the `Editor` layer for compatibility
+  with the current API (`editor.rs:344-360`, `api.rs:610-624`).
+- An error during undo/redo must not consume the commit: the new commit is returned to
+  the stack if restoration fails midway.
+- A newly created commit always breaks coalescing (the `last` state is reset),
+  just as the current `restore()` resets `last_kind`/`last_edit`
   (`buffer.rs:299-300`).
 
-### 4.4 `Snapshot` — kapan boleh, kapan tidak
+### 4.4 `Snapshot` — when allowed and when not
 
 ```rust
 pub struct Snapshot {
-    text: Arc<str>, // atau handle engine-netral; Phase 1 boleh Rope
+    text: Arc<str>, // or neutral engine handle; Phase 1 may use Rope
     cursor: Cursor,
     modified: bool,
     version: u64,
@@ -281,34 +281,33 @@ pub struct Snapshot {
 }
 ```
 
-**Boleh dipakai:**
+**Allowed:**
 
-- baseline saat buffer dibuat/dimuat (`buffer.rs:78-105`);
-- reset eksplisit `set_text_clean()` (`buffer.rs:396-402`) — memang sudah
-  berarti "buang history";
-- reload dari disk yang dinyatakan non-undoable oleh pemanggil;
-- checkpoint saat satu transaksi mengubah porsi besar dokumen (misal > 1/3
-  panjang atau > ambang absolut) dan engine tidak bisa merepresentasikan
-  inverse secara murah. **Satu snapshot per transaksi**, bukan per operasi;
-- assertion test/fixture.
+- baseline when a buffer is created/loaded (`buffer.rs:78-105`);
+- explicit reset via `set_text_clean()` (`buffer.rs:396-402`) — which already
+  means "discard history";
+- reload from disk declared non-undoable by the caller;
+- checkpoint when a single transaction changes a large portion of the document (e.g. > 1/3
+  of the length or > an absolute threshold) and the engine cannot represent the
+  inverse cheaply. **One snapshot per transaction**, not per operation;
+- test/fixture assertions.
 
-**Tidak boleh dipakai:**
+**Not allowed:**
 
-- jalur edit biasa / typing (ini akar M2);
-- sebagai pengganti grouping — snapshot tidak membuat `set_line` jadi satu
+- normal edit path / typing (this is the root of M2);
+- as a replacement for grouping — a snapshot does not make `set_line` a single
   undo step;
-- sebagai efek samping `save()` (`buffer.rs:373-390`); normalisasi newline
-  harus jadi operasi eksplisit atau tidak mengubah buffer sama sekali;
-- pengganti `Commit` di history interaktif. Snapshot yang masuk history harus
-  diberi `CommitKind::Checkpoint` supaya test bisa membedakannya.
+- as a side effect of `save()` (`buffer.rs:373-390`); newline normalization
+  must be an explicit operation or not change the buffer at all;
+- as a replacement for `Commit` in interactive history. A snapshot that enters history must
+  be given `CommitKind::Checkpoint` so tests can distinguish it.
 
-Trade-off: inverse op lebih murah dan lebih cocok untuk swap engine, tapi
-butuh disiplin urutan (apply forward, undo reverse) dan `Delete` harus
-menyimpan teks yang dihapus. Snapshot lebih sederhana dan tahan terhadap bug
-transformasi, tapi O(n) per edit. Pilihan: inverse op untuk jalur utama,
-snapshot sebagai checkpoint eksplisit.
+Trade-off: inverse ops are cheaper and better suited to engine swaps, but
+require ordering discipline (apply forward, undo in reverse) and `Delete` must
+store the removed text. Snapshots are simpler and robust against transformation
+bugs, but O(n) per edit. Choice: inverse ops for the main path, snapshots as explicit checkpoints.
 
-### 4.5 Clock — menggantikan `Instant::now()`
+### 4.5 Clock — replacing `Instant::now()`
 
 ```rust
 pub type Tick = u64;
@@ -320,201 +319,201 @@ pub trait Clock {
 pub const COALESCE_TICKS: Tick = 400; // interpretasi: ms bila SystemClock
 ```
 
-- Implementasi produksi: adapter yang mengubah waktu monotonic sistem ke
-  `u64` ms. Boleh tinggal di core untuk Phase 1, atau dipindah ke platform
-  adapter sesuai A1/A2 — yang penting core tidak memanggil `Instant::now()`
-  langsung.
-- Implementasi test: `FakeClock` dengan `advance(n)`. Test mengontrol tick
-  penuh; tidak ada `sleep`, tidak ada flakiness.
-- Coalescing terjadi hanya kalau: `kind == Typing`, buffer sama, belum ada
-  boundary eksplisit, `tick - last.tick <= COALESCE_TICKS`, dan `group` sama.
-  `Command`/`Programmatic`/`Checkpoint` tidak pernah coalesce.
-- Explicit `group` dari transaksi mengalahkan clock: semua op dalam group
-  itu satu commit, titik. Clock hanya menentukan apakah commit baru boleh
-  bergabung dengan commit sebelumnya.
+- Production implementation: an adapter that converts system monotonic time to
+  `u64` ms. It may live in the core for Phase 1, or move to a platform
+  adapter per A1/A2 — what matters is that the core does not call `Instant::now()`
+  directly.
+- Test implementation: `FakeClock` with `advance(n)`. Tests control ticks
+  completely; no `sleep`, no flakiness.
+- Coalescing happens only if: `kind == Typing`, same buffer, no explicit
+  boundary yet, `tick - last.tick <= COALESCE_TICKS`, and the same `group`.
+  `Command`/`Programmatic`/`Checkpoint` never coalesce.
+- An explicit transaction `group` overrides the clock: all ops in that
+  group are one commit, period. The clock only decides whether a new commit may
+  merge with the previous commit.
 
 ---
 
-## 5. Desain group/commit: `set_line` jadi satu transaksi
+## 5. Group/commit design: `set_line` as one transaction
 
-Alur yang diusulkan untuk `editor.rs:386-396`:
+Proposed flow for `editor.rs:386-396`:
 
-1. Resolusi buffer + clamp nomor baris seperti sekarang.
-2. Sanitasi teks (`\n`/`\r` → spasi) tetap di sini, bukan di engine.
-3. Hitung `at = line_to_char(line)` dan `len = line_char_len(line)` sekali
-   (konversi lama di `buffer.rs:137-141`, `:129-131`).
-4. Buka `Transaction::new(..., CommitKind::Command)`.
-5. Satu panggilan `tx.replace(at, len, text)` → satu `AppliedOperation`.
-6. `tx.commit()` → satu `Commit`; `version` naik sekali; `touch()` sekali.
-7. Host melihat `content_revision` berubah dan emit satu `buffer:change`
+1. Resolve buffer + clamp the line number as now.
+2. Text sanitization (`\n`/`\r` → spaces) stays here, not in the engine.
+3. Compute `at = line_to_char(line)` and `len = line_char_len(line)` once
+   (old conversions in `buffer.rs:137-141`, `:129-131`).
+4. Open `Transaction::new(..., CommitKind::Command)`.
+5. A single `tx.replace(at, len, text)` call → one `AppliedOperation`.
+6. `tx.commit()` → one `Commit`; `version` increases once; `touch()` once.
+7. The host sees `content_revision` change and emits one `buffer:change`
    (`host.rs:411-418`).
 
-Edge case yang harus tetap benar:
+Edge cases that must remain correct:
 
-| Kasus | Operasi | Undo pertama |
+| Case | Operation | First undo |
 |---|---|---|
-| baris lama "abc" → "xyz" | `Replace` | kembali "abc" |
-| baris lama "abc" → "" | `Delete` | kembali "abc" |
-| baris lama "" → "abc" | `Insert` | kembali "" |
-| nomor baris di luar rentang | clamp seperti `editor.rs:388` | tidak berubah |
+| old line "abc" → "xyz" | `Replace` | back to "abc" |
+| old line "abc" → "" | `Delete` | back to "abc" |
+| old line "" → "abc" | `Insert` | back to "" |
+| line number out of range | clamp as in `editor.rs:388` | unchanged |
 
-Rollback: kalau `replace` gagal di tengah (engine baru, OOM, validasi),
-`Transaction::abort` membalikkan op yang sudah diterapkan, tidak ada commit
-yang masuk history, cursor dan `modified` kembali ke nilai awal.
+Rollback: if `replace` fails midway (new engine, OOM, validation),
+`Transaction::abort` reverses the ops already applied, no commit
+enters history, and the cursor and `modified` return to their initial values.
 
-Multi-buffer: `Transaction` boleh mengumpulkan op dari beberapa buffer;
-`Commit` menyimpan `affected_buffers`. `undo(id)` dengan `id = Some` hanya
-membalik bagian commit untuk buffer itu; `id = None` (active) memakai aturan
-yang sama seperti sekarang. Phase 1 boleh membatasi transaksi pada satu buffer
-dan menolak `Some(other)` dengan `Error::Invalid` — ini bukan pengecualian
-terus-menerus, cuma batas implementasi awal.
+Multi-buffer: `Transaction` may collect ops from several buffers;
+`Commit` stores `affected_buffers`. `undo(id)` with `id = Some` reverses only
+the commit's portion for that buffer; `id = None` (active) follows the same
+rules as now. Phase 1 may limit transactions to one buffer
+and reject `Some(other)` with `Error::Invalid` — this is not a permanent
+exception, just an initial implementation limit.
 
 ---
 
-## 6. Integrasi Lua — tanpa membocorkan Rust
+## 6. Lua integration — without leaking Rust
 
-### 6.1 Kompatibel (tidak ada perubahan API lama)
+### 6.1 Compatible (no old API changes)
 
 - `arang.buffer.set_line`, `insert`, `delete`, `set_lines`, `undo`, `redo`
-  (`docs/API.md:57-71`, `api.rs:423-441`, `:458-467`, `:610-624`) tetap
-  sama signature dan perilaku luarnya.
-- Perubahan yang terlihat: `set_line` sebutuh **satu** `undo`, bukan dua.
-  `runtime/arang/mode.lua:993-996` (`u` → `buf.undo()`) tidak perlu diubah.
-- `buffer:change` tetap satu event per input tick, bukan satu per operasi
-  internal.
+  (`docs/API.md:57-71`, `api.rs:423-441`, `:458-467`, `:610-624`) keep the
+  same signature and external behavior.
+- Visible change: `set_line` needs **one** `undo`, not two.
+  `runtime/arang/mode.lua:993-996` (`u` → `buf.undo()`) does not need to change.
+- `buffer:change` remains one event per input tick, not one per internal
+  operation.
 
-### 6.2 API tambahan (additif, baru diimplementasikan Phase 1)
+### 6.2 Additional API (additive, to be implemented in Phase 1)
 
 ```lua
--- Semua panggilan arang.buffer.* di dalam closure masuk satu commit.
+-- All arang.buffer.* calls inside the closure go into one commit.
 local commit_id = arang.buffer.transaction(function()
   arang.buffer.insert("foo")
   arang.buffer.set_line(1, "bar")
 end)
 
--- Kind eksplisit: "typing" | "command" | "programmatic"
+-- Explicit kind: "typing" | "command" | "programmatic"
 arang.buffer.transaction(function()
   -- ...
 end, { kind = "command" })
 ```
 
-Kontrak:
+Contract:
 
-- Closure dipanggil sinkron dalam satu host call. Nested `transaction`
-  flatten ke yang terluar.
-- Kalau closure error, transaction di-abort (rollback), error diteruskan ke
-  pemanggil. Tidak ada commit, tidak ada `buffer:change`.
-- Return value: `commit_id` (integer opaque) atau `nil` kalau tidak ada
-  perubahan. `commit_id` hanya untuk log/debug; `undo`/`redo` tetap
-  berbasis buffer.
-- Tidak ada API Lua untuk `Operation`, inverse, `Snapshot`, `Commit`, atau
-  `Rope`. Tidak ada `begin()`/`end()` yang bisa menggantung lintas callback —
-  closure dipilih supaya lifecycle jelas dan cocok dengan `Rc<RefCell<...>>`
-  di `crates/arang-lua/src/shared.rs:12-21`.
-- Tidak ada capability baru. Plugin yang sudah punya akses `buffer.edit`
-  (lihat A3) bisa memakai transaction; grouping tidak menaikkan privilege.
-- Nanti, ketika event typed (A6) masuk, `buffer:change` boleh membawa
-  `commit_id` dan `kind` sebagai field tambahan. Phase 0 tidak mengubah
-  event string sekarang.
+- The closure is called synchronously within one host call. Nested `transaction`
+  calls flatten into the outermost one.
+- If the closure errors, the transaction is aborted (rolled back) and the error is forwarded to
+  the caller. No commit, no `buffer:change`.
+- Return value: `commit_id` (opaque integer) or `nil` if there are no
+  changes. `commit_id` is only for logging/debugging; `undo`/`redo` remain
+  buffer-based.
+- There is no Lua API for `Operation`, inverses, `Snapshot`, `Commit`, or
+  `Rope`. There is no `begin()`/`end()` that can hang across callbacks —
+  a closure is chosen so the lifecycle is clear and fits `Rc<RefCell<...>>`
+  in `crates/arang-lua/src/shared.rs:12-21`.
+- No new capability. A plugin that already has `buffer.edit` access
+  (see A3) can use transactions; grouping does not raise privileges.
+- Later, when typed events (A6) land, `buffer:change` may carry
+  `commit_id` and `kind` as additional fields. Phase 0 does not change the
+  current string event.
 
 ---
 
-## 7. Test yang wajib ada
+## 7. Required tests
 
-Semua test memakai dependency yang sudah ada (std + ropey + mlua). Tidak ada
-`proptest`, `criterion`, atau crate baru di Phase 0.
+All tests use already-available dependencies (std + ropey + mlua). No
+`proptest`, `criterion`, or new crates in Phase 0.
 
-| Test | Lokasi | Yang dibuktikan |
+| Test | Location | What it proves |
 |---|---|---|
-| `set_line_is_one_undo_step` | `crates/arang-core/src/editor.rs` (unit) | "abc" → set_line("xyz") → undo = "abc"; redo = "xyz". Menangkap M1. |
-| `set_line_empty_and_newline_cases` | sama | Kasus baris kosong / teks kosong / `\n` jadi spasi tetap satu step. |
-| `transaction_rollback_on_error` | `crates/arang-core/src/buffer.rs` atau modul `history` | Op kedua gagal → teks, cursor, `modified`, history tidak berubah. |
-| `nested_transactions_flatten` | sama | Dua transaction bersarang → `history_depth()` naik 1. |
-| `coalescing_uses_fake_clock` | modul `history` | tick 0 `"a"` + tick 100 `"b"` → 1 step; tick 0 + tick 500 → 2 step. Ulangi 100× hasil identik. Menangkap M3. |
-| `commit_increments_version_once` | `editor.rs` | `set_line` menaikkan `buffer.version` tepat 1; host emit satu `buffer:change`. |
-| `history_limit_evicts_front` | modul `history` | 501 commit → panjang 500, oldest hilang, undo ke-500 tidak panic. |
-| `redo_limit_is_symmetric` | modul `history` | redo tidak tumbuh tanpa batas. |
-| `save_normalization_is_explicit` | `buffer.rs` | Tidak ada mutasi `rope` senyap; kalau tetap ada, harus tercatat sebagai `CommitKind::Programmatic`. |
-| `property_undo_redo_roundtrip` | modul `history` | PRNG deterministik (LCG std-only), 1000 seed × 40 op: text == shadow model tiap langkah; undo semua == initial; redo semua == final; interleaved undo/redo cocok dengan model stack. Termasuk Unicode, emoji, CRLF. |
-| `lua_transaction_groups_edits` | `crates/arang-lua/tests/runtime.rs` | Dua edit dalam closure → satu undo di Lua. |
-| `lua_transaction_error_leaves_buffer_untouched` | sama | Closure error → teks lama utuh, history depth tidak berubah. |
+| `set_line_is_one_undo_step` | `crates/arang-core/src/editor.rs` (unit) | "abc" → set_line("xyz") → undo = "abc"; redo = "xyz". Catches M1. |
+| `set_line_empty_and_newline_cases` | same | Empty line / empty text / `\n` → spaces cases still take one step. |
+| `transaction_rollback_on_error` | `crates/arang-core/src/buffer.rs` or `history` module | Second op fails → text, cursor, `modified`, history unchanged. |
+| `nested_transactions_flatten` | same | Two nested transactions → `history_depth()` increases by 1. |
+| `coalescing_uses_fake_clock` | `history` module | tick 0 `"a"` + tick 100 `"b"` → 1 step; tick 0 + tick 500 → 2 steps. Repeat 100× with identical results. Catches M3. |
+| `commit_increments_version_once` | `editor.rs` | `set_line` increases `buffer.version` by exactly 1; host emits one `buffer:change`. |
+| `history_limit_evicts_front` | `history` module | 501 commits → length 500, oldest gone, 500th undo does not panic. |
+| `redo_limit_is_symmetric` | `history` module | redo does not grow without bound. |
+| `save_normalization_is_explicit` | `buffer.rs` | No silent `rope` mutation; if it remains, it must be recorded as `CommitKind::Programmatic`. |
+| `property_undo_redo_roundtrip` | `history` module | Deterministic PRNG (std-only LCG), 1000 seeds × 40 ops: text == shadow model at every step; undo all == initial; redo all == final; interleaved undo/redo matches the stack model. Includes Unicode, emoji, CRLF. |
+| `lua_transaction_groups_edits` | `crates/arang-lua/tests/runtime.rs` | Two edits in a closure → one undo in Lua. |
+| `lua_transaction_error_leaves_buffer_untouched` | same | Closure error → old text intact, history depth unchanged. |
 
-Catatan property test: pakai `Vec<char>` sebagai shadow model, bukan `String`
-byte slice, supaya offset dan Unicode sejalan dengan kontrak char index.
-Generator harus menyertakan insert/delete/replace pada offset acak, termasuk
-offset di luar rentang untuk menguji clamp/error. Seed dicetak saat gagal
-supaya kasus bisa direproduksi. `proptest` boleh diusulkan kemudian, tapi
-tidak dipasang di Phase 0.
+Property test note: use `Vec<char>` as the shadow model, not `String`
+byte slices, so offsets and Unicode align with the char index contract.
+The generator must include insert/delete/replace at random offsets, including
+out-of-range offsets to test clamping/errors. Seeds are printed on failure
+so cases can be reproduced. `proptest` may be proposed later, but is not
+installed in Phase 0.
 
 ---
 
-## 8. Urutan migrasi (Phase 1, tanpa crate baru)
+## 8. Migration order (Phase 1, no new crates)
 
-1. Tambah modul `crates/arang-core/src/history.rs` (masih di dalam
-   `arang-core`, bukan crate ke-21) berisi `Operation`, `AppliedOperation`,
+1. Add module `crates/arang-core/src/history.rs` (still inside
+   `arang-core`, not a 21st crate) containing `Operation`, `AppliedOperation`,
    `Commit`, `History`, `Clock`, `FakeClock`.
-2. Perkenalkan `Clock`/`Tick`; ganti `Instant::now()` di `buffer.rs:277` dan
-   `COALESCE` (`buffer.rs:49`) dengan `COALESCE_TICKS`.
-3. Ubah edit methods `Buffer` supaya lewat `Transaction`; ganti `Vec` history
-   dengan `VecDeque`.
-4. Ubah `Editor::set_line` ke satu `Replace`; pastikan `version` naik sekali.
-5. Tulis test core dari §7 sebelum menyentuh Lua.
-6. Tambah `arang.buffer.transaction(fn)` di `api.rs` + guard di
+2. Introduce `Clock`/`Tick`; replace `Instant::now()` in `buffer.rs:277` and
+   `COALESCE` (`buffer.rs:49`) with `COALESCE_TICKS`.
+3. Change `Buffer` edit methods to go through `Transaction`; replace history `Vec`
+   with `VecDeque`.
+4. Change `Editor::set_line` to one `Replace`; ensure `version` increases once.
+5. Write core tests from §7 before touching Lua.
+6. Add `arang.buffer.transaction(fn)` in `api.rs` + guard in
    `host.rs:411-418`.
-7. Tulis test runtime Lua.
-8. Baru setelah itu hubungkan dengan trait `TextEngine` dari A4 untuk
-   benchmark; contract `Operation` sengaja dibuat engine-netral.
+7. Write Lua runtime tests.
+8. Only after that, connect to the `TextEngine` trait from A4 for
+   benchmarking; the `Operation` contract is deliberately engine-neutral.
 
-Urutan ini menjaga editor lama tetap jalan: langkah 1-5 tidak mengubah
-perilaku kecuali jumlah undo step `set_line` (perbaikan yang memang diminta).
-
----
-
-## 9. Hubungan dengan task lain
-
-- **A1** — kontrak ini tinggal di `Kernel`; `Clock` produksi boleh jadi
-  bagian Platform Abstraction. Tidak ada ketergantungan ke `ratatui`/`mlua`.
-- **A2** — `Clock` trait mengurangi pemakaian `std::time` di core; `Arc<str>`
-  masih butuh `alloc`, jadi `no_std` tetap riset (lihat A2).
-- **A3** — transaction memakai capability `buffer.edit` yang sudah ada;
-  tidak membuka jalan filesystem/shell baru.
-- **A4** — `Operation` memakai char offset + teks, bukan `ropey::Rope`,
-  supaya Rope dan Piece Table bisa di-swap. Benchmark harus mengukur
-  aplikasi `Operation`, bukan clone snapshot.
-- **A6** — `buffer:change` tetap satu per tick; kelak bisa jadi typed event
-  dengan field `commit_id`/`kind`.
-- **A10** — test deterministik clock dan property undo/redo masuk ke
-  checklist regression strategy.
+This order keeps the old editor working: steps 1-5 do not change
+behavior except for the `set_line` undo step count (the fix that was requested).
 
 ---
 
-## 10. Risiko dan rekomendasi untuk orchestrator
+## 9. Relationship to other tasks
 
-1. **Perilaku undo berubah (disengaja).** `set_line` yang dulunya butuh dua
-   undo sekarang satu. Ini perbaikan, tapi perlu dicatat di changelog saat
-   implementasi Phase 1 supaya tidak dianggap regresi.
-2. **`save()` masih mutasi senyap.** `buffer.rs:378-384` belum disentuh Phase 0.
-   Putuskan: normalisasi newline hanya di writer, atau jadi commit eksplisit.
-3. **Multi-buffer transaction belum diimplementasikan.** Kontrak sudah
-   disiapkan, Phase 1 boleh menolaknya dulu dengan `Error::Invalid`.
-4. **`Arc<str>` vs `String`.** `Arc` menghindari clone teks saat inverse
-   disimpan, tapi menambah referensi counted. Untuk file kecil ini overhead
-   kecil; untuk edit sangat besar, ukur di benchmark A4 sebelum mengunci.
-5. **Coalescing window masih ms.** `Tick = u64` dan `COALESCE_TICKS = 400`
-   menjaga UX typing yang sekarang; test memakai fake clock, jadi tidak
-   bergantung pada waktu nyata. Kalau host später pakai tick event count
-   bukan ms, konstanta harus dikalibrasi ulang — jangan diam-diam berubah.
-6. **Tidak ada dependency baru yang dipasang.** `proptest`/`criterion`
-   hanya rekomendasi; harness property test std-only cukup untuk Phase 1.
+- **A1** — this contract stays in the `Kernel`; the production `Clock` may be
+  part of the Platform Abstraction. No dependency on `ratatui`/`mlua`.
+- **A2** — the `Clock` trait reduces `std::time` usage in the core; `Arc<str>`
+  still needs `alloc`, so `no_std` remains research (see A2).
+- **A3** — transactions use the existing `buffer.edit` capability;
+  no new filesystem/shell paths are opened.
+- **A4** — `Operation` uses char offsets + text, not `ropey::Rope`,
+  so Rope and Piece Table can be swapped. Benchmarks must measure
+  `Operation` application, not snapshot cloning.
+- **A6** — `buffer:change` remains one per tick; it may later become a typed event
+  with `commit_id`/`kind` fields.
+- **A10** — deterministic clock tests and undo/redo property tests go into the
+  regression strategy checklist.
 
 ---
 
-## 11. Checklist penerimaan yang tersentuh
+## 10. Risks and recommendations for the orchestrator
 
-- [x] Text correctness / integrity — kontrak inverse op + test property.
-- [x] Undo/redo konsisten — satu commit = satu undo step, aturan reverse.
-- [x] Lua mengendalikan perilaku lewat API — closure transaction, tanpa
-      kebocoran implementasi Rust.
-- [x] Performa terukur — clone snapshot dikeluarkan dari jalur edit; A4
-      mengukur engine yang sebenarnya.
-- [ ] Implementasi aktual — sengaja tidak dilakukan di Phase 0.
+1. **Undo behavior changes (intentionally).** `set_line` previously needed two
+   undos, now one. This is a fix, but it must be noted in the changelog when
+   Phase 1 is implemented so it is not mistaken for a regression.
+2. **`save()` still mutates silently.** `buffer.rs:378-384` was not touched in Phase 0.
+   Decide: normalize newlines only in the writer, or make it an explicit commit.
+3. **Multi-buffer transactions are not implemented.** The contract is
+   prepared; Phase 1 may reject them initially with `Error::Invalid`.
+4. **`Arc<str>` vs `String`.** `Arc` avoids cloning text when the inverse
+   is stored, but adds reference counting. For small files this overhead
+   is small; for very large edits, measure it in the A4 benchmark before locking it in.
+5. **Coalescing window is still in ms.** `Tick = u64` and `COALESCE_TICKS = 400`
+   preserve the current typing UX; tests use a fake clock, so they do not
+   depend on real time. If the host later uses event-count ticks
+   instead of ms, the constant must be recalibrated — do not change it silently.
+6. **No new dependencies are installed.** `proptest`/`criterion`
+   are only recommendations; a std-only property-test harness is sufficient for Phase 1.
+
+---
+
+## 11. Affected acceptance checklist
+
+- [x] Text correctness / integrity — inverse op contract + property tests.
+- [x] Consistent undo/redo — one commit = one undo step, reverse rule.
+- [x] Lua controls behavior via API — transaction closure, without
+      leaking Rust implementation details.
+- [x] Measurable performance — snapshot cloning removed from the edit path; A4
+      measures the actual engine.
+- [ ] Actual implementation — deliberately not done in Phase 0.

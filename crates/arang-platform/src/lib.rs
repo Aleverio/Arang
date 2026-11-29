@@ -1,16 +1,16 @@
 //! Standard-library platform adapters for Arang.
 //!
-//! Koleksi implementasi standar (std) dari trait PAL yang didefinisikan di
-//! `arang_core::pal`. Crate ini adalah titik kumpul adaptor siap-pakai untuk
-//! build standar (Linux/macOS/Windows). Target non-std dapat menyediakan
-//! implementasi PAL sendiri tanpa mengubah `arang-core`.
+//! Standard-library implementations of the PAL traits defined in
+//! `arang_core::pal`. This crate collects ready-to-use adapters for standard
+//! builds (Linux/macOS/Windows). Non-std targets can provide their own PAL
+//! implementations without changing `arang-core`.
 
 pub use arang_core::pal::{
     Clock, Fs, Input, KeyEvent, Resource, StdClock, StdFs, StdInput, StdResource, StdTerminal,
     Terminal,
 };
 
-/// Paket adaptor standar lengkap: sistem berkas, jam, dan sumber daya bawaan std.
+/// Complete standard adapter bundle: filesystem, clock, and std-backed resources.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StdPlatform {
     pub fs: StdFs,

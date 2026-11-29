@@ -1,111 +1,111 @@
-# Kontrak Job & Workspace — Arang Phase 0 (A7)
+# Job & Workspace Contract — Arang Phase 0 (A7)
 
-**Task:** `a7-job-workspace-contract`  
-**Deliverable:** `docs/architecture/job-workspace-contract.md`  
-**Fase:** Phase 0 — Architecture Audit + Feasibility Validation (dokumen/spec, bukan refactor atau implementasi penuh).  
-**Status:** draft untuk review orchestrator. Semua yang diubah baru adalah **kontrak**; tidak ada perubahan perilaku editor yang ada, tidak ada dependency baru, tidak ada 21 crate sekaligus.  
-**Bahasa:** Indonesia santai; identitas kode (struct, fungsi, konstanta) ditulis dalam bahasa Inggris.
+**Task:** `a7-job-workspace-contract`\
+**Deliverable:** `docs/architecture/job-workspace-contract.md`\
+**Phase:** Phase 0 — Architecture Audit + Feasibility Validation (document/spec, not a refactor or full implementation).\
+**Status:** draft for orchestrator review. Everything newly changed is a **contract**; no changes to existing editor behavior, no new dependencies, no 21 crates at once.\
+**Language:** plain English; code identifiers (structs, functions, constants) are written in English.
 
 ---
 
-## 0. Ringkasan
+## 0. Summary
 
-Saat ini Arang berjalan sepenuhnya di satu thread: event loop TUI (`poll(100ms)`), satu `Lua` mlua, dan `Rc<RefCell<...>>` untuk `Editor`/`Keymaps`. Tidak ada threading, channel, cancel token, atau pemisahan tugas antar thread. Workspace juga sederhana: satu `cwd` yang diambil sekali saat startup, satu `config_dir`, satu direktori plugin, tanpa multi-root, tanpa deteksi project root, tanpa file discovery service.
+Currently Arang runs entirely on a single thread: the TUI event loop (`poll(100ms)`), one mlua `Lua` instance, and `Rc<RefCell<...>>` for `Editor`/`Keymaps`. There is no threading, no channel, no cancel token, and no task separation across threads. The workspace is also simple: one `cwd` captured once at startup, one `config_dir`, one plugin directory, with no multi-root, no project root detection, and no file discovery service.
 
-Dokumen ini menyusun dua kontrak:
+This document defines two contracts:
 
-1. **Kontrak Job** — background job/cancellation: spawn, status, cancel token, scheduling, result delivery, resource limit.
-2. **Kontrak Workspace** — project root, multi-root, file discovery, state; pengganti `cwd: PathBuf` tunggal.
+1. **Job Contract** — background job/cancellation: spawn, status, cancel token, scheduling, result delivery, resource limit.
+2. **Workspace Contract** — project root, multi-root, file discovery, state; replacing the single `cwd: PathBuf`.
 
-Keduanya dirancang sebagai *kontrak terlebih dahulu*: tipe dan perilaku ditetapkan di sini, implementasi eksecutor/PAL datang di Phase 1 (incremental). Fase A migrasi tetap single-thread; thread/channel hanya diperkenalkan saat benar-benar diperlukan (lihat Bab 4).
+Both are designed as *contract first*: types and behavior are defined here, executor/PAL implementation comes in Phase 1 (incrementally). Migration phase A stays single-threaded; threads/channels are introduced only when genuinely needed (see Chapter 4).
 
-Berkaitan langsung dengan:
-- **A1** (batas layer: `arang-core` bebas dari `ratatui`/`crossterm`/`mlua`),
-- **A2** (feasibility `no_std`/traits PAL),
-- **A3** (threat model & capability eksternal),
-- **A5** (transaksi/history: setiap mutasi harus lewat transaksi, bukan job bebas memutar `Editor`),
+Directly related to:
+- **A1** (layer boundaries: `arang-core` free of `ratatui`/`crossterm`/`mlua`),
+- **A2** (feasibility of `no_std`/PAL traits),
+- **A3** (threat model & external capability),
+- **A5** (transactions/history: every mutation must go through a transaction, not a free-running job mutating `Editor`),
 - **A6** (typed event & command discovery),
-- **A9** (manifest module; `arang-job` dan `arang-workspace` dapat jadi modul yang didaftarkan lewat manifest).
+- **A9** (manifest module; `arang-job` and `arang-workspace` can be modules registered through the manifest).
 
 ---
 
-## 1. Kondisi sekarang (problem) — dengan bukti file:line
+## 1. Current state (problem) — with file:line evidence
 
-### 1.1 Event loop sinkron `poll(100ms)` (`crates/arang-tui/src/app.rs:40-83`)
+### 1.1 Synchronous event loop `poll(100ms)` (`crates/arang-tui/src/app.rs:40-83`)
 
-`run()` → `event_loop(&mut terminal, &mut host)` di `:40-83`. Tiap iterasi:
+`run()` → `event_loop(&mut terminal, &mut host)` at `:40-83`. Each iteration:
 
-1. Cek `host.should_quit()` (`:48-50`).
-2. Jika `dirty || revision != last_revision`, lakukan `terminal.draw(|frame| host_ref.prepare_view(area.width, area.height))` di `:55-59` dan ambil `host.revision()` di `:52`, `:60`.
-3. `event::poll(Duration::from_millis(100))` di `:64`, lalu `event::read()` di `:65`; `host.handle_key(&name)` di `:72`, `host.handle_paste(&text)` di `:75`; `Event::Resize` di `:76` diabaikan.
+1. Check `host.should_quit()` (`:48-50`).
+2. If `dirty || revision != last_revision`, run `terminal.draw(|frame| host_ref.prepare_view(area.width, area.height))` at `:55-59` and read `host.revision()` at `:52`, `:60`.
+3. `event::poll(Duration::from_millis(100))` at `:64`, then `event::read()` at `:65`; `host.handle_key(&name)` at `:72`, `host.handle_paste(&text)` at `:75`; `Event::Resize` at `:76` is ignored.
 
-Implikasi:
+Implications:
 
-- **Tidak ada background work.** Semua eksekusi Lua (runtime, plugin, perintah, hook) berjalan di UI thread dalam `host.handle_key`/`handle_paste`/`host.eval`. Lua yang lama (mis. `arang.fs.walk` berkas banyak, pemformatan besar, pemindai proyek) membeku input dan render sekaligus.
-- **`poll(100ms)` hanya cadang input; bukan "tick" background.** Tidak ada timer, tidak ada ticker, tidak ada cara untuk menjalankan tugas di samping UI tanpa membeku loop.
-- **Keterikatan render ke `revision`.** Redraw diaktifkan oleh `dirty || revision != last_revision` (`:53`), dan `revision` adalah `u64` dari `Editor.revision()` (`crates/arang-core/src/editor.rs:87`, dipanggil `crates/arang-lua/src/host.rs:257`). Konten teks juga ada `content_revision()` (`editor.rs:91-96`). Render dapat dipicu dari luar UI thread? Tidak — `Host` milik `run` saja, tidak ada `Send`, tidak ada channel masuk.
-- **Emit string adalah reentrant dan sinkron.** `host.emit` (`host.rs:288-301`) memanggil `__arang.emit_args` → `__arang.emit` (`prelude.rs:65-79`) dengan batas rekursi 16 (`prelude.rs:66`) dan `__arang.safe` melalui `xpcall` (`prelude.rs:32-38`). Hook error ditangani sekali per nama (`report_hook_error`, `host.rs:442-447`, `hook_errors: RefCell<HashSet<String>>` di `:63`). Ini adalah **error containment** (A3), bukan security containment: rekursi Lua terkontrol, tetapi Rust `RefCell::borrow_mut` yang keluar dari pemanggilan gunting masih akan panic.
+- **No background work.** All Lua execution (runtime, plugins, commands, hooks) runs on the UI thread within `host.handle_key`/`handle_paste`/`host.eval`. Long-running Lua (e.g. `arang.fs.walk` over many files, large formatting, a project scanner) freezes input and rendering at once.
+- **`poll(100ms)` only backs input; it is not a background "tick".** There is no timer, no ticker, and no way to run a task alongside the UI without freezing the loop.
+- **Rendering tied to `revision`.** Redraw is triggered by `dirty || revision != last_revision` (`:53`), and `revision` is a `u64` from `Editor.revision()` (`crates/arang-core/src/editor.rs:87`, called at `crates/arang-lua/src/host.rs:257`). Text content also has `content_revision()` (`editor.rs:91-96`). Can rendering be triggered from outside the UI thread? No — `Host` is owned solely by `run`, there is no `Send`, and no incoming channel.
+- **String emit is reentrant and synchronous.** `host.emit` (`host.rs:288-301`) calls `__arang.emit_args` → `__arang.emit` (`prelude.rs:65-79`) with a recursion limit of 16 (`prelude.rs:66`) and `__arang.safe` via `xpcall` (`prelude.rs:32-38`). Hook errors are handled once per name (`report_hook_error`, `host.rs:442-447`, `hook_errors: RefCell<HashSet<String>>` at `:63`). This is **error containment** (A3), not security containment: Lua recursion is bounded, but a Rust `RefCell::borrow_mut` escaping a cut call will still panic.
 
-### 1.2 `Rc<RefCell<...>>` + satu `Lua`, tidak `Send`
+### 1.2 `Rc<RefCell<...>>` + one `Lua`, not `Send`
 
-- `crates/arang-lua/src/shared.rs:12-21` — `Shared { editor: Rc<RefCell<Editor>>, keymaps: Rc<RefCell<Keymaps>>, size: Cell<(u16,u16)>, log_path: RefCell<Option<PathBuf>>, config_dir, config_file, runtime_dir }`. `Shared::new` mengembalikan `Rc<Self>` (`:23-39`), dan semua field dibungkus `Rc::new` (`:30`). `Rc`/`Cell`/`RefCell` bukan `Send`/`Sync`.
-- `crates/arang-lua/src/host.rs:57-64` — `Host { lua: Lua, shared: Rc<Shared>, runtime_dir, load_errors, config_files, hook_errors: RefCell<HashSet<String>> }`. `Lua::new()` di `:74`; `api::install(&lua, &shared)` di `:75`. `mlua = { version = "0.12", features = ["lua54", "vendored"] }` (root `Cargo.toml:15`) — tanpa fitur `send`, `Lua` adalah `!Send`.
-- `host.editor()` mengembalikan klon `Rc<RefCell<Editor>>` (`host.rs:249-251`). `host.revision()` (`:257`) dan `host.prepare_view` (`:562`) sama sekali `&mut self` / `&self` yang mengandalkan `borrow()`/`borrow_mut()` pada `shared.editor` — tidak aman untuk dipanggil paralel, dan `Rc` tidak dapat dikirim antar thread.
-- **Nol konkuren di seluruh pohon.** `grep` di semua `.rs` di `crates/`: tidak ada `std::thread`, `thread::spawn`, `mpsc::`, `crossbeam`, `tokio`, `async fn`, `Arc<`, `Mutex`, `RwLock`, atau `AtomicBool`. Antarmuka host (`crates/arang-lua/src/api.rs`) eksklusif sinkron; tidak ada `arang.job`, tidak ada `arang.fs.watch`, tidak ada timer.
-- `arang-core` sendiri juga masih men sentuh `std::fs` (`crates/arang-core/src/buffer.rs:3`, `:98`, `:384` untuk `fs::read`/`fs::write`), `std::env::current_dir` (`crates/arang-core/src/editor.rs:59-60`), dan `std::time::Instant` (`crates/arang-core/src/buffer.rs:5`). Ini bertolak belakang dengan aturan RULES ("`arang-core` bebas akses filesystem langsung") — catatan ini untuk A1/A2, dan kontrak di bawah ini **tidak menambah** ketergantungan `arang-core` ke `std::fs` baru.
+- `crates/arang-lua/src/shared.rs:12-21` — `Shared { editor: Rc<RefCell<Editor>>, keymaps: Rc<RefCell<Keymaps>>, size: Cell<(u16,u16)>, log_path: RefCell<Option<PathBuf>>, config_dir, config_file, runtime_dir }`. `Shared::new` returns `Rc<Self>` (`:23-39`), and all fields are wrapped in `Rc::new` (`:30`). `Rc`/`Cell`/`RefCell` are not `Send`/`Sync`.
+- `crates/arang-lua/src/host.rs:57-64` — `Host { lua: Lua, shared: Rc<Shared>, runtime_dir, load_errors, config_files, hook_errors: RefCell<HashSet<String>> }`. `Lua::new()` at `:74`; `api::install(&lua, &shared)` at `:75`. `mlua = { version = "0.12", features = ["lua54", "vendored"] }` (root `Cargo.toml:15`) — without the `send` feature, `Lua` is `!Send`.
+- `host.editor()` returns a clone of `Rc<RefCell<Editor>>` (`host.rs:249-251`). `host.revision()` (`:257`) and `host.prepare_view` (`:562`) are `&mut self` / `&self` relying on `borrow()`/`borrow_mut()` on `shared.editor` — not safe to call in parallel, and `Rc` cannot be sent across threads.
+- **Zero concurrency anywhere in the tree.** `grep` across all `.rs` files in `crates/`: no `std::thread`, `thread::spawn`, `mpsc::`, `crossbeam`, `tokio`, `async fn`, `Arc<`, `Mutex`, `RwLock`, or `AtomicBool`. The host interface (`crates/arang-lua/src/api.rs`) is exclusively synchronous; no `arang.job`, no `arang.fs.watch`, no timer.
+- `arang-core` itself still touches `std::fs` (`crates/arang-core/src/buffer.rs:3`, `:98`, `:384` for `fs::read`/`fs::write`), `std::env::current_dir` (`crates/arang-core/src/editor.rs:59-60`), and `std::time::Instant` (`crates/arang-core/src/buffer.rs:5`). This contradicts the RULES ("`arang-core` is free of direct filesystem access") — this note is for A1/A2, and the contracts below **do not add** any new `arang-core` dependency on `std::fs`.
 
-### 1.3 Kondisi workspace sekarang
+### 1.3 Current workspace state
 
-- Satu `pub cwd: PathBuf` di `Editor` (`crates/arang-core/src/editor.rs:54`), diisi sekali di `Editor::new()` dari `std::env::current_dir()` (`editor.rs:59-60`), **tidak diperbarui lagi**.
-- `arang.cwd` mengembalikan `editor.cwd` (`crates/arang-lua/src/api.rs:257-258`). Tetapi `arang.fs.cwd` (`api.rs:813-819`) dan `arang.fs.chdir` (`api.rs:822-829`) bekerja pada `std::env::current_dir` / `set_current_dir` — **cwd proses**, bukan `editor.cwd`. Kedua cwd bisa divergen; jalur relatif dalam Lua bisa merujuk pada cwd proses yang berbeda dengan cwd editor.
-- `arang.fs` (`fs_api`, `api.rs:701-855`) tidak terbatas path: `read` `:705`, `write` `:713`, `exists` `:721`, `is_dir` `:726`, `list` `:732`, `walk` `:752` (default `limit = 5000`, skip `node_modules|target|__pycache__|.git|.hg`; skip hidden kecuali `hidden: true`), `cwd` `:813`, `chdir` `:822`, `mkdir` `:831`, `abs` `:840`. Semua berjalan sinkron di UI thread; tidak ada batasan direktori kerja.
-- Satu `config_dir` (`Shared.config_dir: Option<PathBuf>`, `shared.rs:18`), `config_file` (`:19`), `runtime_dir` (`:20`). `setup_package_path` menambahkan `config_dir`, `config_dir/plugins`, `cwd/.arang` (jika `project_config`), dan `runtime_dir` ke `package.path` (`host.rs:99-119`). `load_configs` memuat `config_dir/init.lua`, `cwd/.arang/init.lua`, seluruh `*.lua` di `plugin_dir` (diurutkan, `host.rs:161-177`), dan snippet `-c` (`host.rs:131-180`).
-- Resolusi direktori konfigurasi di CLI (`crates/arang/src/lib.rs:121-143`): `--config` (induk berkas), atau `XDG_CONFIG_HOME/arang`, atau `~/.config/arang` (`config_home_dir`, `:332-339`).
-- Runtime diekstrak ke cache (`XDG_CACHE_HOME` atau `~/.cache/arang/runtime/<hash>`) di `extract_runtime` (`:290-318`), `cache_home` (`:341-348`).
-- **Tidak ada:** multi-root, deteksi project root (`.git`/`.arang`), file discovery service terstruktur, workspace state persistent, atau buffer yang terikat ke root tertentu. `Editor` hanya mengetahui `Vec<Buffer>` dan satu `cwd`.
+- A single `pub cwd: PathBuf` in `Editor` (`crates/arang-core/src/editor.rs:54`), populated once in `Editor::new()` from `std::env::current_dir()` (`editor.rs:59-60`), **never updated again**.
+- `arang.cwd` returns `editor.cwd` (`crates/arang-lua/src/api.rs:257-258`). But `arang.fs.cwd` (`api.rs:813-819`) and `arang.fs.chdir` (`api.rs:822-829`) operate on `std::env::current_dir` / `set_current_dir` — the **process cwd**, not `editor.cwd`. The two cwds can diverge; a relative path in Lua may resolve against a process cwd different from the editor cwd.
+- `arang.fs` (`fs_api`, `api.rs:701-855`) has no path restriction: `read` `:705`, `write` `:713`, `exists` `:721`, `is_dir` `:726`, `list` `:732`, `walk` `:752` (default `limit = 5000`, skipping `node_modules|target|__pycache__|.git|.hg`; hidden files skipped unless `hidden: true`), `cwd` `:813`, `chdir` `:822`, `mkdir` `:831`, `abs` `:840`. All run synchronously on the UI thread; there is no working-directory boundary.
+- One `config_dir` (`Shared.config_dir: Option<PathBuf>`, `shared.rs:18`), `config_file` (`:19`), `runtime_dir` (`:20`). `setup_package_path` adds `config_dir`, `config_dir/plugins`, `cwd/.arang` (when `project_config`), and `runtime_dir` to `package.path` (`host.rs:99-119`). `load_configs` loads `config_dir/init.lua`, `cwd/.arang/init.lua`, all `*.lua` files in `plugin_dir` (sorted, `host.rs:161-177`), and the `-c` snippet (`host.rs:131-180`).
+- Config directory resolution in the CLI (`crates/arang/src/lib.rs:121-143`): `--config` (parent of the file), or `XDG_CONFIG_HOME/arang`, or `~/.config/arang` (`config_home_dir`, `:332-339`).
+- The runtime is extracted to a cache (`XDG_CACHE_HOME` or `~/.cache/arang/runtime/<hash>`) in `extract_runtime` (`:290-318`), `cache_home` (`:341-348`).
+- **Absent:** multi-root, project root detection (`.git`/`.arang`), a structured file discovery service, persistent workspace state, or buffers bound to a specific root. `Editor` only knows `Vec<Buffer>` and one `cwd`.
 
 ---
 
-## 2. Kontrak Job (job model)
+## 2. Job Contract (job model)
 
-Kontrak ini didefinisikan di **tabel/bab ini** tanpa implementasi. Lokasi kodenya: tipe inti di `arang-core` (atau crate baru `arang-job` dengan prefix `arang-`, lihat Bab 7), logika threading di PAL adapter, dan binding Lua di `arang-lua` (`arang.job.*`). `arang-core` **tidak** bergantung `mlua`, `ratatui`, atau `std::fs` baru (sesuai RULES).
+This contract is defined in **this table/chapter** without an implementation. Code locations: core types in `arang-core` (or a new crate `arang-job` with the `arang-` prefix, see Chapter 7), threading logic in the PAL adapter, and Lua bindings in `arang-lua` (`arang.job.*`). `arang-core` does **not** depend on `mlua`, `ratatui`, or new `std::fs` usage (per RULES).
 
-### 2.1 Tipe inti (skema)
+### 2.1 Core types (schema)
 
 ```rust
-pub type JobId = u64; // monotonik per sesi; tidak reuse
+pub type JobId = u64; // monotonic per session; no reuse
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobStatus { Queued, Running, Succeeded, Failed, Cancelled, TimedOut }
 
 pub struct JobSpec {
     pub kind: JobKind,                 // FileScan | Shell | Format | Lsp | Noop | Custom
-    pub payload: JobPayload,           // data mentah, boleh dikerjakan di luar UI thread
-    pub scheduling: Scheduling,        // parallel/serial, prioritas, ketergantungan
-    pub limits: ResourceLimits,        // waktu, output, memori (best-effort in-process)
+    pub payload: JobPayload,           // raw data, may be processed outside the UI thread
+    pub scheduling: Scheduling,        // parallel/serial, priority, dependencies
+    pub limits: ResourceLimits,        // time, output, memory (best-effort in-process)
     pub deadline: Option<Deadline>,    // hard timeout
-    pub on_result: Option<JobCallback>,// dipanggil di UI thread saat selesai
+    pub on_result: Option<JobCallback>,// called on the UI thread when finished
 }
 
 pub struct JobResult {
     pub id: JobId,
     pub status: JobStatus,
-    pub output: Vec<u8>,               // hasil baku (stdout/berkas hasil)
-    pub error: Option<JobError>,       // kesalahan terkontain; bukan panic yang melucuti
+    pub output: Vec<u8>,               // standard output (stdout/result file)
+    pub error: Option<JobError>,       // contained error; not a panic that tears down
     pub started_at: u64,
     pub finished_at: u64,
     pub usage: ResourceUsage,
-    pub seq: u64,                      // urutan penyelesaian untuk ordering
+    pub seq: u64,                      // completion order for ordering
 }
 
 pub struct JobEvent {
     pub id: JobId,
     pub status: JobStatus,
-    pub output_chunk: Option<Vec<u8>>, // streaming progres, opsional
+    pub output_chunk: Option<Vec<u8>>, // streaming progress, optional
 }
 ```
 
-`JobPayload` dan callback **tidak boleh** menahan referensi ke `Lua` atau `Editor` (`mlua::Value`/`Function` tidak `Send`). Data yang perlu dibaca di luar thread ditransfer sebagai data mentah (`Vec<u8>`, `Arc<str>`, `PathBuf`, `String`); hasil diterapkan ke editor hanya di UI thread melalui transaksi (A5).
+`JobPayload` and callbacks **must not** hold references to `Lua` or `Editor` (`mlua::Value`/`Function` are not `Send`). Data that must be read outside the thread is transferred as raw data (`Vec<u8>`, `Arc<str>`, `PathBuf`, `String`); results are applied to the editor only on the UI thread via a transaction (A5).
 
 ### 2.2 Spawn
 
@@ -113,128 +113,128 @@ pub struct JobEvent {
 trait JobSpawner {
     fn spawn(&self, spec: JobSpec, token: CancellationToken) -> Result<JobId, JobError>;
     fn status(&self, id: JobId) -> Option<JobStatus>;
-    fn cancel(&self, id: JobId) -> bool; // idempoten
+    fn cancel(&self, id: JobId) -> bool; // idempotent
 }
 ```
 
-- `spawn` mengembalikan `JobId` segera; eksekusi bisa belum dimulai.
-- `spawn_blocking` untuk tugas sinkron berat (baca berkas besar, pemindai); `spawn` untuk tugas yang bisa dibagi/checkpoint.
-- Setiap job dapat mencantumkan dependensi `depends_on: Vec<JobId>`; scheduling menunggu dependensi selesai sebelum memulai.
+- `spawn` returns a `JobId` immediately; execution may not have started yet.
+- `spawn_blocking` for heavy synchronous tasks (reading large files, scanners); `spawn` for tasks that can be split/checkpointed.
+- Each job may declare dependencies `depends_on: Vec<JobId>`; scheduling waits for dependencies to complete before starting.
 
 ### 2.3 Status
 
-- `status()` mengembalikan snapshot terbaru: `Queued`, `Running`, `Succeeded`, `Failed`, `Cancelled`, `TimedOut`.
-- `JobResult` disimpan setelah selesai (hasil atau kesalahan); dapat diakses lewat `result(id)`.
-- `JobEvent` dikirim ke antrian event UI saat status berubah (`job:started`, `job:completed`, `job:failed`, `job:cancelled`, `job:timed_out`).
+- `status()` returns the latest snapshot: `Queued`, `Running`, `Succeeded`, `Failed`, `Cancelled`, `TimedOut`.
+- `JobResult` is stored after completion (result or error); accessible via `result(id)`.
+- `JobEvent` is sent to the UI event queue when the status changes (`job:started`, `job:completed`, `job:failed`, `job:cancelled`, `job:timed_out`).
 
 ### 2.4 Cancellation token
 
 ```rust
-pub struct CancellationToken { ... } // klon, murah
+pub struct CancellationToken { ... } // cheap to clone
 pub struct CancellationTokenSource { ... }
 
 impl CancellationToken {
     pub fn is_cancelled(&self) -> bool;
-    pub fn check(&self) -> Result<(), JobCancelled>; // error jika dibatalkan
+    pub fn check(&self) -> Result<(), JobCancelled>; // error when cancelled
 }
 ```
 
-- **Cancellation bersifat kooperatif.** Job memanggil `token.check()` di titik checkpoint (tiap N berkas, tiap iterasi, sebelum blok I/O berat). Jika dibatalkan, job mengembalikan `Err(JobCancelled)` dan statusnya `Cancelled`, bukan `Succeeded`.
-- Tidak ada "kill paksa" di dalam proses. Untuk tugas yang memblokir (I/O proses anak), pembatalan menghentikan proses anak; untuk fungsi Rust murni yang tak berhenti, batasan adalah timeout (hard deadline) — pembalasan paksa memerlukan isolasi proses/WASM (A3), tidak di fase ini.
-- `cancel(id)` idempoten; membatalkan job yang sudah selesai adalah no-op; membatalkan induk harus membatalkan anak (job tree) — definisinya ada di sini, implementasi nanti.
+- **Cancellation is cooperative.** A job calls `token.check()` at checkpoint points (every N files, every iteration, before a heavy I/O block). If cancelled, the job returns `Err(JobCancelled)` and its status is `Cancelled`, not `Succeeded`.
+- There is no "forced kill" in-process. For blocking tasks (child-process I/O), cancellation stops the child process; for a pure Rust function that never returns, the limit is a timeout (hard deadline) — a forced kill would require process/WASM isolation (A3), not in this phase.
+- `cancel(id)` is idempotent; cancelling an already-finished job is a no-op; cancelling a parent must cancel its children (job tree) — defined here, implemented later.
 
 ### 2.5 Scheduling
 
-- Antrian `Queued` dengan prioritas dan ketergantungan.
-- Batasi jumlah pekerja paralel (`max_concurrent`); antrian serial untuk tugas yang mengganggu satu sama lain (mis. dua pemformat berkas yang sama).
-- Eksekutor di thread terpisah dari UI thread; UI thread **tidak menunggu** job — hasil datang lewat channel ke antrian `JobEvent` yang drenasi dalam loop utama setiap iterasi (non-blokir).
+- A `Queued` queue with priorities and dependencies.
+- Limit the number of parallel workers (`max_concurrent`); a serial queue for tasks that interfere with each other (e.g. two formatters for the same file).
+- The executor runs on a thread separate from the UI thread; the UI thread **does not wait** for jobs — results arrive via a channel into the `JobEvent` queue, which is drained in the main loop on every iteration (non-blocking).
 
 ### 2.6 Result delivery
 
-- Hasil dikirim **sekali** (exactly-once terminal event) ke UI thread, setelah job selesai atau dibatalkan.
-- Urutan: `seq` monotonik ditetapkan saat job selesai; konsumen dapat memilih urutan penyelesaian atau urutan pengiriman. Hasil tidak boleh tiba sebelum `spawn` mengembalikan `JobId`.
-- Tidak ada reentrancy: pekerja **tidak pernah** memanggil `Lua` atau memutar `Editor` langsung. Hasil diaplikasikan di UI thread sebagai transaksi (A5).
-- Streaming: `output_chunk` untuk progres (pemindaian, unduhan), dipisah dari `JobResult` akhir.
+- Results are delivered **once** (exactly-once terminal event) to the UI thread, after the job finishes or is cancelled.
+- Ordering: a monotonic `seq` is assigned when the job completes; consumers may choose completion order or delivery order. A result must not arrive before `spawn` returns the `JobId`.
+- No reentrancy: workers **never** call `Lua` or mutate `Editor` directly. Results are applied on the UI thread as a transaction (A5).
+- Streaming: `output_chunk` for progress (scanning, downloads), separate from the final `JobResult`.
 
 ### 2.7 Resource limit
 
 ```rust
 pub struct ResourceLimits {
     pub wall_ms: u64,           // hard timeout
-    pub output_bytes: usize,    // batas hasil; melebihi → truncated/dihentikan
-    pub max_concurrent: usize,  // per jenis job atau global
-    pub memory_bytes: Option<usize>, // best-effort in-process; hard limit butuh isolasi proses (A3)
-    pub cpu_ms: Option<u64>,    // kooperatif; tidak dituntaskan in-process
+    pub output_bytes: usize,    // output limit; exceeding it -> truncated/stopped
+    pub max_concurrent: usize,  // per job kind or global
+    pub memory_bytes: Option<usize>, // best-effort in-process; hard limit requires process isolation (A3)
+    pub cpu_ms: Option<u64>,    // cooperative; not enforced in-process
 }
 ```
 
-- Batas dalam proses bersifat kooperatif + best-effort. Hard limit (memori/CPU) butuh proses terpisah — silang ke A3 (Lua sandbox per-modul / process isolation / WASM). Rekomendasi: mulailah dengan `wall_ms` dan `output_bytes` saja.
+- In-process limits are cooperative + best-effort. Hard limits (memory/CPU) need a separate process — cross-reference A3 (per-module Lua sandbox / process isolation / WASM). Recommendation: start with `wall_ms` and `output_bytes` only.
 
-### 2.8 Bentuk API Lua (usulan, belum diimplementasi)
+### 2.8 Lua API shape (proposed, not yet implemented)
 
-Additif, tidak mengubah `arang.on/off/emit`, `arang.cwd`, `arang.fs`, atau keymap yang ada:
+Additive; does not change `arang.on/off/emit`, `arang.cwd`, `arang.fs`, or existing keymaps:
 
 ```lua
 local id = arang.job.spawn({ kind = "file_scan", path = ".", limit = 5000 })
 local status = arang.job.status(id) -- "queued"|"running"|"succeeded"|"failed"|"cancelled"|"timed_out"
 local ok = arang.job.cancel(id)
--- hasil melalui event "job:completed" / "job:failed" dengan payload { id, status, ... }
+-- results through events "job:completed" / "job:failed" with payload { id, status, ... }
 ```
 
-### 2.9 Hubungan dengan A3, A5, A6, A9
+### 2.9 Relationship to A3, A5, A6, A9
 
-- **A3 (capability):** `shell.exec` dipasang sebagai job jenis `Shell` dengan capability `shell.exec` (default deny untuk plugin biasa). Job adalah batas eksekusi: capability dicek saat `spawn`, bukan di dalam pekerja.
-- **A5 (transaksi):** pekerja tidak boleh memutar `Editor`; semua hasil yang mengubah teks diterapkan sebagai satu transaksi di UI thread.
-- **A6 (typed event):** `job:*` adalah event terklasifikasi dengan `JobEvent`; subscription ID global Lua (`prelude.rs:53-83`) diterapkan ke `job:*` dengan scope unload (baby-bersih saat plugin di-unload).
-- **A9 (manifest):** `arang-job` / `arang-workspace` dapat dinyatakan sebagai modul dalam manifest dengan capability deklarasi (`fs.read`, `shell.exec`); interoperabilitas: spesifikasi boleh punya implementasi alternatif.
+- **A3 (capability):** `shell.exec` is installed as a job of kind `Shell` with capability `shell.exec` (default deny for ordinary plugins). A job is the execution boundary: capabilities are checked at `spawn`, not inside the worker.
+- **A5 (transactions):** workers must not mutate `Editor`; all results that change text are applied as one transaction on the UI thread.
+- **A6 (typed event):** `job:*` are classified events with `JobEvent`; the global Lua subscription ID (`prelude.rs:53-83`) applies to `job:*` with unload scope (cleaned up when a plugin is unloaded).
+- **A9 (manifest):** `arang-job` / `arang-workspace` may be declared as modules in the manifest with declared capabilities (`fs.read`, `shell.exec`); interoperability: a spec may have alternative implementations.
 
 ---
 
-## 3. Kontrak Workspace
+## 3. Workspace Contract
 
-Workspace menggantikan `pub cwd: PathBuf` tunggal (`editor.rs:54`) dengan model folder/proyek yang jelas.
+The workspace replaces the single `pub cwd: PathBuf` (`editor.rs:54`) with an explicit folder/project model.
 
-### 3.1 Tipe inti (skema)
+### 3.1 Core types (schema)
 
 ```rust
 pub struct WorkspaceRoot {
     pub id: WorkspaceRootId,
-    pub path: PathBuf,       // absolut, kanonikal
+    pub path: PathBuf,       // absolute, canonical
     pub kind: RootKind,      // Project | Folder | Workspace
-    pub detected: bool,      // deteksi otomatis (mis. .git) atau eksplisit dari CLI
+    pub detected: bool,      // automatic detection (e.g. .git) or explicit from CLI
 }
 
 pub struct Workspace {
     pub roots: Vec<WorkspaceRoot>,       // multi-root; Phase 1: len == 1 (cwd)
-    pub active: Option<WorkspaceRootId>, // root aktif saat ini
-    pub state: WorkspaceState,           // sesi, file terbaru, layar, dll.
+    pub active: Option<WorkspaceRootId>, // currently active root
+    pub state: WorkspaceState,           // session, recent files, screen, etc.
 }
 ```
 
-- `roots` berurutan; root 0 adalah default. `active` bisa berubah (pindah folder/proyek).
-- `WorkspaceRoot.path` selalu absolut; tidak ada `std::env::set_current_dir` untuk meresolusi jalur relatif (cwd proses diabaikan untuk pemisahan tanggung jawab). `arang.fs.chdir` ditandai deprecated/diganti oleh API root (`arang.workspace.resolve(root, "berkas")`).
+- `roots` are ordered; root 0 is the default. `active` can change (switching folder/project).
+- `WorkspaceRoot.path` is always absolute; no `std::env::set_current_dir` for resolving relative paths (the process cwd is ignored for separation of responsibility). `arang.fs.chdir` is marked deprecated/replaced by the root API (`arang.workspace.resolve(root, "file")`).
 
 ### 3.2 Project root
 
-- Deteksi otomatis naik ke atas dari `cwd` mencari penanda (`.git`, `.arang`, `arang.toml`/manifest A9). Opt-in; tidak paksa. Jika tidak ditemukan, root = folder yang dibuka.
+- Automatic detection walks upward from `cwd` looking for markers (`.git`, `.arang`, `arang.toml`/manifest A9). Opt-in; not forced. If none is found, the root is the opened folder.
 
 ### 3.3 Multi-root
 
-- Buka beberapa folder dalam satu sesi; setiap root punya config dan state sendiri (`.arang` di dalam root vs direktori konfigurasi global). Buffer dapat terikat ke `root_id`; `Editor` mengetahui `Vec<Buffer>` dengan akar terkait (perlu perubahan `Buffer` — lihat Bab 4).
+- Open several folders in one session; each root has its own config and state (`.arang` inside the root vs the global config directory). Buffers can be bound to a `root_id`; `Editor` knows `Vec<Buffer>` with their associated roots (requires a `Buffer` change — see Chapter 4).
 
 ### 3.4 File discovery
 
-- **Service terpisah dari editor:** `FileDiscovery` dijalankan sebagai job jenis `FileScan` (Bab 2). Streaming hasil lewat `JobEvent`; batalkan saat picker ditutup.
-- Aturan: `.gitignore` (jika tersedia), `.arangignore`, hidden, symlink, exclude bawaan (`node_modules`, `target`, `.git`, `.hg`, `__pycache__`), `limit`, dan `hidden`. Gantikan `arang.fs.walk` sinkron untuk pemindaian besar; `fs.list`/`fs.read` tetap untuk operasi kecil.
-- Hasil dicache dengan invaliasi saat berkas berubah (event `buffer:change` dari A6).
+- **Service separate from the editor:** `FileDiscovery` runs as a job of kind `FileScan` (Chapter 2). Results stream via `JobEvent`; cancel when the picker is closed.
+- Rules: `.gitignore` (when available), `.arangignore`, hidden files, symlinks, built-in excludes (`node_modules`, `target`, `.git`, `.hg`, `__pycache__`), `limit`, and `hidden`. Replace synchronous `arang.fs.walk` for large scans; keep `fs.list`/`fs.read` for small operations.
+- Results are cached with invalidation when a file changes (`buffer:change` event from A6).
 
-### 3.5 State & konfigurasi
+### 3.5 State & configuration
 
-- **Layer konfigurasi:** global (direktori konfigurasi pengguna) → workspace (root `.arang`) → proyek. Urutan digabungkan ditetapkan di sini; implementasi nanti.
-- Direktori runtime terpisah dari konfigurasi (saat ini `runtime_dir` vs `config_dir`, `host.rs:60`, `:18-20`) — tetap seperti sekarang.
-- State workspase (sesi, layar terakhir, file terbaru) disimpan di direktori state root atau global; tidak wajib Phase 1.
+- **Configuration layers:** global (user config directory) → workspace (root `.arang`) → project. The merge order is defined here; implementation comes later.
+- The runtime directory is separate from configuration (currently `runtime_dir` vs `config_dir`, `host.rs:60`, `:18-20`) — unchanged.
+- Workspace state (session, last screen, recent files) is stored in the root or global state directory; not required in Phase 1.
 
-### 3.6 Bentuk API Lua (usulan)
+### 3.6 Lua API shape (proposed)
 
 ```lua
 local ws = arang.workspace
@@ -245,111 +245,111 @@ local abs = ws.resolve(id, "src/main.lua")
 
 ---
 
-## 4. Jalur migrasi bertahap
+## 4. Incremental migration path
 
-| Fase | Apa yang dilakukan | Thread/Channel? | Perubahan perilaku? |
+| Phase | What happens | Thread/Channel? | Behavior change? |
 |------|-------------------|-----------------|---------------------|
-| **A (sekarang → awal Phase 1)** | Tipe `JobId`, `JobStatus`, `JobSpec`, `JobResult`, `CancellationToken`, `Workspace`, `WorkspaceRoot` didefinisikan di `arang-core` (atau `arang-job`). `spawn` di UI thread menjalankan tugas inline dan segera menghasilkan `JobResult` (`Succeeded`/`Failed`); `cancel` tidak berfungsi untuk tugas inline (didokumentasi). `Workspace` melampirkan satu root == `cwd` lama. `arang.job.*` / `arang.workspace.*` terpanggil di Lua tetapi eksekusi tetap sinkron. | Tidak. Tetap satu `Host`, satu `Lua`, `Rc<RefCell>`. | Tidak ada. |
-| **B** | Eksektor nyata: pekerja di thread terpisah, `std::sync::mpsc` channel hasil, `Arc`-shared input tak berubah, `JobSpawner` nyata. `Shared` dibelah: bagian yang perlu diakses pekerja diubah ke `Arc<Mutex<...>>` atau dikirim lewat pesan ke UI thread; `Lua` tetap di UI thread (mlua tanpa `send`, tidak pernah dibagikan antar thread). File discovery, search, format, shell menjadi job asli dengan `CancellationToken`. | Ya: thread pekerja + channel hasil. | Tidak pada editor/Lua; hanya tugas latar belakang. |
-| **C (nanti)** | Isolasi proses/WASM untuk hard resource limit (A3), `mlua` fitur `send` atau `Lua` per pekerja dengan pemetaan pesan (tidak pernah satu `Lua` bersama antar thread), file watcher. | Lebih banyak. | Membutuhkan uji ulang A3/A5. |
+| **A (now → early Phase 1)** | Types `JobId`, `JobStatus`, `JobSpec`, `JobResult`, `CancellationToken`, `Workspace`, `WorkspaceRoot` are defined in `arang-core` (or `arang-job`). `spawn` on the UI thread runs the task inline and immediately produces a `JobResult` (`Succeeded`/`Failed`); `cancel` is a no-op for inline tasks (documented). `Workspace` attaches one root == the old `cwd`. `arang.job.*` / `arang.workspace.*` are callable from Lua but execution stays synchronous. | No. Still one `Host`, one `Lua`, `Rc<RefCell>`. | None. |
+| **B** | Real executor: workers on separate threads, a `std::sync::mpsc` result channel, immutable `Arc`-shared input, a real `JobSpawner`. `Shared` is split: parts workers need become `Arc<Mutex<...>>` or are sent as messages to the UI thread; `Lua` stays on the UI thread (mlua without `send`, never shared across threads). File discovery, search, format, and shell become real jobs with `CancellationToken`. | Yes: worker threads + result channel. | None for editor/Lua; background tasks only. |
+| **C (later)** | Process/WASM isolation for hard resource limits (A3), the `mlua` `send` feature or one `Lua` per worker with message mapping (never one `Lua` shared across threads), file watcher. | More. | Requires re-testing A3/A5. |
 
-**Yang tetap single-thread selamanya (fase mana pun):** eksekusi Lua, pemutusan event, rendering, dan mutasi `Editor` (selalu lewat transaksi di UI thread).  
-**Yang benar-benar butuh thread/channel:** I/O berat, pemindai berkas, pemformatan, LSP/Tree-sitter, shell — tugas yang tidak boleh membeku UI.
+**Always single-threaded (in every phase):** Lua execution, event dispatch, rendering, and `Editor` mutations (always via a transaction on the UI thread).\
+**What genuinely needs threads/channels:** heavy I/O, file scanning, formatting, LSP/Tree-sitter, shell — tasks that must not freeze the UI.
 
 ---
 
-## 5. Test yang harus ada (tanpa dependency baru)
+## 5. Required tests (no new dependencies)
 
-Semua tes deterministik, tidak pakai `sleep`, dan pakai jam tiruan (`Clock`) serta pemanggil eksektor tiruan. Lokasi usulan: `crates/arang-job/tests/` (atau `crates/arang-core/tests/job_contract.rs` jika belum ada crate baru).
+All tests are deterministic, use no `sleep`, and use a fake clock (`Clock`) plus a fake executor caller. Proposed location: `crates/arang-job/tests/` (or `crates/arang-core/tests/job_contract.rs` if there is no new crate yet).
 
 ### 5.1 Cancellation
 
-- Batalkan sebelum dimulai → status `Cancelled`, tidak ada hasil, `spawn` tetap mengembalikan `JobId`.
-- Batalkan saat berjalan (checkpoint terjangkau) → pekerja berhenti, status `Cancelled`, tidak ada `Succeeded` setelahnya.
-- Batalkan setelah selesai → no-op, status tetap `Succeeded`/`Failed`.
-- Idempoten: `cancel(id)` dua kali sama saja.
-- Batalkan induk → anak juga dibatalkan (job tree).
-- Jam tiruan tanpa waktu nyata: tidak ada sleep, tidak ada flaky.
+- Cancel before start → status `Cancelled`, no result, `spawn` still returns a `JobId`.
+- Cancel while running (checkpoint reachable) → worker stops, status `Cancelled`, no `Succeeded` afterwards.
+- Cancel after completion → no-op, status stays `Succeeded`/`Failed`.
+- Idempotent: calling `cancel(id)` twice is the same as once.
+- Cancel parent → children are cancelled too (job tree).
+- Fake clock with no real time: no sleep, no flakiness.
 
 ### 5.2 Result ordering
 
-- Hasil dikirim tepat sekali (exactly-once terminal event).
-- Tidak ada hasil yang tiba sebelum `spawn` mengembalikan `JobId`.
-- `seq` monotonik; urutan penyelesaian terdefinisi (dapat diatur: urutan pengiriman atau urutan penyelesaian).
-- Banyak pekerja diantre dengan pekerja tiruan; hasil tiba di UI thread dalam urutan yang dijanjikan; tidak ada reentrancy ke `Lua` dari pekerja.
-- `job:*` event terurut relatif terhadap `buffer:change` (A6) — tidak ada campur aduk yang merusak revisi.
+- Results are delivered exactly once (exactly-once terminal event).
+- No result arrives before `spawn` returns the `JobId`.
+- `seq` is monotonic; completion order is defined (configurable: delivery order or completion order).
+- Many workers are queued with fake workers; results arrive on the UI thread in the promised order; no reentrancy into `Lua` from workers.
+- `job:*` events are ordered relative to `buffer:change` (A6) — no interleaving that corrupts revisions.
 
 ### 5.3 Failure recovery
 
-- Pekerja mengembalikan `Err` → status `Failed`, host tetap hidup, `Editor` tidak berubah, kesalahan terkandung (`JobError`, bukan panic melucuti).
-- Panic pekerja tiruan → status `Failed`, eksektor tetap berjalan, pekerja berikutnya tetap diantre.
-- Kesalahan hook tidak meracuni pekerja berikutnya (dedup seperti `hook_errors`, `host.rs:442-447`).
-- Gagal pada `arang.fs` job (berkas tidak terbaca) → `Failed`, bukan crash.
-- Pemulihan setelah `cancel` + `timeout`: antrian bersih, tidak ada pekerja yang tertunggu untuk selamanya.
+- Worker returns `Err` → status `Failed`, host stays alive, `Editor` unchanged, error contained (`JobError`, not an unwinding panic).
+- Fake worker panics → status `Failed`, executor keeps running, the next worker is still queued.
+- A hook error does not poison subsequent workers (dedup like `hook_errors`, `host.rs:442-447`).
+- Failure in an `arang.fs` job (unreadable file) → `Failed`, not a crash.
+- Recovery after `cancel` + `timeout`: queue is clean, no worker left waiting forever.
 
-Tambahan yang diusulkan (lihat A10): property-based undo/redo, fuzz `arang.job.spawn` dengan payload acak, golden snapshot render untuk event `job:*`, dan tes kompatibilitas runtime. Tidak ada dependency baru untuk Phase 0; `criterion` hanya sebagai usulan (A4).
+Proposed additions (see A10): property-based undo/redo, fuzz `arang.job.spawn` with random payloads, golden render snapshots for `job:*` events, and runtime compatibility tests. No new dependencies for Phase 0; `criterion` is a proposal only (A4).
 
 ---
 
-## 6. Keputusan teknis & trade-off
+## 6. Technical decisions & trade-offs
 
-| Keputusan | Alasan / trade-off |
+| Decision | Reason / trade-off |
 |---------|-------------------|
-| Kontrak dulu, implementasi nanti | Fase 0 adalah audit/spec; tidak ada risiko merusak editor yang jalan. Trade-off: kode belum ada, hanya janji. |
-| `arang-core` bebas `mlua`/`ratatui`/`std::fs` baru | Sesuai RULES; core dapat diuji tanpa terminal/Lua. Trade-off: `arang-core` saat ini sudah menyentuh `std::fs` (`buffer.rs:3`, `:98`, `:384`, `editor.rs:60`) — ini disetorkan ke A1/A2, tidak diperburuk di sini. |
-| Satu `Lua` tetap di UI thread; tidak dibagikan antar thread | `mlua` tanpa fitur `send` (`Cargo.toml:15`); `Rc<RefCell>` tidak `Send`. Trade-off: pekerja tidak bisa menahan nilai Lua; semua data di-marshal sebagai data mentah. |
-| Cancellation kooperatif, tidak ada kill paksa | Hindari state rusak di tengah eksekusi. Trade-off: fungsi Rust yang tak berhenti hanya bisa dihentikan lewat timeout; hard kill butuh isolasi proses (A3). |
-| `Workspace.root` absolut, tanpa `set_current_dir` | Cwd proses adalah state global yang rawan (saat ini `arang.fs.chdir` mengubahnya, `api.rs:822`). Trade-off: perilaku `arang.fs.cwd`/`chdir` lama tetap ada untuk kompatibilitas, disarankan tidak digunakan untuk pemisahan workspace. |
-| Crate baru hanya jika manfaat nyata | Mulai di `arang-core` (modul job/workspace); pecah menjadi `arang-job`/`arang-workspace` bila executor membesar. Tidak ada 21 crate sekaligus (RULES). |
+| Contract first, implementation later | Phase 0 is an audit/spec; no risk of breaking the working editor. Trade-off: no code yet, only promises. |
+| `arang-core` free of `mlua`/`ratatui`/new `std::fs` | Per RULES; the kernel can be tested without a terminal/Lua. Trade-off: `arang-core` already touches `std::fs` (`buffer.rs:3`, `:98`, `:384`, `editor.rs:60`) — deferred to A1/A2, not worsened here. |
+| One `Lua` stays on the UI thread; never shared across threads | `mlua` without the `send` feature (`Cargo.toml:15`); `Rc<RefCell>` is not `Send`. Trade-off: workers cannot hold Lua values; all data is marshalled as raw data. |
+| Cooperative cancellation, no forced kill | Avoid corrupted state mid-execution. Trade-off: a non-terminating Rust function can only be stopped via timeout; a hard kill needs process isolation (A3). |
+| Absolute `Workspace.root`, no `set_current_dir` | The process cwd is fragile global state (currently `arang.fs.chdir` mutates it, `api.rs:822`). Trade-off: legacy `arang.fs.cwd`/`chdir` behavior remains for compatibility, but is discouraged for workspace separation. |
+| New crate only with real benefit | Start in `arang-core` (job/workspace modules); split into `arang-job`/`arang-workspace` if the executor grows. No 21 crates at once (RULES). |
 
 ---
 
 ## 7. Non-goals (Phase 0)
 
-- Tidak mengimplementasikan eksektor nyata, thread, atau channel.
-- Tidak mengubah perilaku `Editor`, `Host`, event loop, atau `arang.fs` yang ada.
-- Tidak ada hard resource limit (memori/CPU) dalam proses; hanya `wall_ms` dan `output_bytes` sebagai usulan.
-- Tidak ada sandbox eksternal, process isolation, atau WASM (A3).
-- Tidak ada file watcher atau multi-root aktif (dapat dihidupkan nanti tanpa mengubah kontrak).
-- Tidak ada package manager; `arang-job`/`arang-workspace` adalah opsi, tidak wajib (PRD §8.4).
+- No real executor, threads, or channels are implemented.
+- No changes to existing `Editor`, `Host`, event loop, or `arang.fs` behavior.
+- No in-process hard resource limits (memory/CPU); only `wall_ms` and `output_bytes` as proposals.
+- No external sandbox, process isolation, or WASM (A3).
+- No file watcher or active multi-root (can be enabled later without changing the contract).
+- No package manager; `arang-job`/`arang-workspace` are options, not requirements (PRD §8.4).
 
 ---
 
-## Appendix A — Bukti file:line (terverifikasi terhadap worktree)
+## Appendix A — file:line evidence (verified against the worktree)
 
-| Aspek | Berkas:baris | Isi |
+| Aspect | File:line | Content |
 |-------|--------------|-----|
 | Event loop | `crates/arang-tui/src/app.rs:40-83` | `event_loop`, `poll(100ms)` `:64`, redraw `:53`, `handle_key` `:72` |
-| Render pakai `prepare_view` | `crates/arang-tui/src/app.rs:55-59` | `terminal.draw` memanggil `host_ref.prepare_view` |
+| Render via `prepare_view` | `crates/arang-tui/src/app.rs:55-59` | `terminal.draw` calls `host_ref.prepare_view` |
 | `Shared` | `crates/arang-lua/src/shared.rs:12-21` | `Rc<RefCell<Editor>>`, `Rc<RefCell<Keymaps>>`, `Cell`, `RefCell`, `Rc<Self>` |
 | `Host` | `crates/arang-lua/src/host.rs:57-64` | `lua: Lua`, `shared: Rc<Shared>`, `hook_errors: RefCell<...>` |
-| `Lua::new` | `crates/arang-lua/src/host.rs:74` | satu state Lua, mlua tanpa fitur `send` |
-| `host.editor()` | `crates/arang-lua/src/host.rs:249-251` | klon `Rc<RefCell<Editor>>` |
+| `Lua::new` | `crates/arang-lua/src/host.rs:74` | one Lua state, mlua without the `send` feature |
+| `host.editor()` | `crates/arang-lua/src/host.rs:249-251` | clone of `Rc<RefCell<Editor>>` |
 | `host.revision()` | `crates/arang-lua/src/host.rs:257` | `shared.editor.borrow().revision()` |
-| `host.emit` | `crates/arang-lua/src/host.rs:288-301` | emit string ke `__arang.emit_args` |
-| `after_call` + `buffer:change` | `crates/arang-lua/src/host.rs:411-419` | emit setelah Lua kembali |
-| `report_hook_error` | `crates/arang-lua/src/host.rs:442-447` | throttling error per nama hook |
-| `setup_package_path` | `crates/arang-lua/src/host.rs:99-119` | `config_dir`, `plugins`, `.arang`, `runtime_dir` ke `package.path` |
+| `host.emit` | `crates/arang-lua/src/host.rs:288-301` | string emit into `__arang.emit_args` |
+| `after_call` + `buffer:change` | `crates/arang-lua/src/host.rs:411-419` | emit after Lua returns |
+| `report_hook_error` | `crates/arang-lua/src/host.rs:442-447` | error throttling per hook name |
+| `setup_package_path` | `crates/arang-lua/src/host.rs:99-119` | `config_dir`, `plugins`, `.arang`, `runtime_dir` into `package.path` |
 | `load_configs` | `crates/arang-lua/src/host.rs:131-180` | config, project config, plugin scan, `-c` |
-| Plugin scan | `crates/arang-lua/src/host.rs:161-177` | `fs.read_dir`, filter `*.lua`, diurutkan |
-| `arang.on/off/emit` | `crates/arang-lua/src/api.rs:27-48` | event string Lua |
-| `arang.fs` | `crates/arang-lua/src/api.rs:701-855` | read/write/walk/cwd/chdir/mkdir/abs, tanpa batas path |
+| Plugin scan | `crates/arang-lua/src/host.rs:161-177` | `fs.read_dir`, filter `*.lua`, sorted |
+| `arang.on/off/emit` | `crates/arang-lua/src/api.rs:27-48` | Lua string events |
+| `arang.fs` | `crates/arang-lua/src/api.rs:701-855` | read/write/walk/cwd/chdir/mkdir/abs, no path boundary |
 | `arang.cwd` | `crates/arang-lua/src/api.rs:257-258` | `editor.cwd` |
-| `arang.fs.chdir` | `crates/arang-lua/src/api.rs:822-829` | `std::env::set_current_dir` (cwd proses) |
-| `Editor.cwd` | `crates/arang-core/src/editor.rs:54`, `:59-60` | satu `cwd`, diisi sekali dari `std::env::current_dir` |
-| `revision` / `content_revision` | `crates/arang-core/src/editor.rs:87`, `:91-96` | revisi editor dan konten |
-| `__arang.emit` / `safe` / `next` | `crates/arang-lua/src/prelude.rs:65-79`, `:32-38`, `:13,17` | batas rekursi 16, `xpcall`, id monotonik |
-| `Action` / `Outcome` | `crates/arang-core/src/keymap.rs:9-42` | perintah kernel, tanpa kemampuan |
-| Tidak ada konkuren | `grep` seluruh `crates/**/*.rs` | tidak ada `thread`, `mpsc`, `tokio`, `Arc`, `Mutex`, `async` |
+| `arang.fs.chdir` | `crates/arang-lua/src/api.rs:822-829` | `std::env::set_current_dir` (process cwd) |
+| `Editor.cwd` | `crates/arang-core/src/editor.rs:54`, `:59-60` | one `cwd`, populated once from `std::env::current_dir` |
+| `revision` / `content_revision` | `crates/arang-core/src/editor.rs:87`, `:91-96` | editor and content revisions |
+| `__arang.emit` / `safe` / `next` | `crates/arang-lua/src/prelude.rs:65-79`, `:32-38`, `:13,17` | recursion limit 16, `xpcall`, monotonic IDs |
+| `Action` / `Outcome` | `crates/arang-core/src/keymap.rs:9-42` | kernel commands, no capability |
+| No concurrency | `grep` across all `crates/**/*.rs` | no `thread`, `mpsc`, `tokio`, `Arc`, `Mutex`, `async` |
 
 ---
 
-## Appendix B — Rekomendasi crate & layer (untuk integrasi)
+## Appendix B — crate & layer recommendations (for integration)
 
-Sesuai RULES dan PRD §11:
+Per RULES and PRD §11:
 
-- Tipe job/workspace: `arang-core` (modul) atau crate baru `arang-job` / `arang-workspace` dengan prefix `arang-`; bukan 21 crate sekaligus.
-- `arang-core` tetap bebas `ratatui`, `crossterm`, `mlua`, dan akses filesystem langsung baru. Abstraksi FS/clock/terminal diletakkan di PAL adapter (A2), bukan core.
-- Lua tetap runtime utama untuk perilaku; core tidak bergantung Lua. Binding `arang.job.*` / `arang.workspace.*` hidup di `arang-lua`.
-- Setiap API publik baru mengembalikan `arang_core::Result`/`Error` yang sudah ada, atau error type baru yang jelas di crate sendiri.
-- Semua bind Lua baru bersifat **additif**; tidak mengubah `arang.on/off/emit`, `arang.cwd`, `arang.fs`, keymap, atau `__arang` yang ada. Ini dicatat di laporan A7 untuk integrasi orchestrator.
+- Job/workspace types: `arang-core` (modules) or new crates `arang-job` / `arang-workspace` with the `arang-` prefix; not 21 crates at once.
+- `arang-core` stays free of `ratatui`, `crossterm`, `mlua`, and new direct filesystem access. FS/clock/terminal abstractions live in the PAL adapter (A2), not the kernel.
+- Lua remains the primary runtime for behavior; the kernel does not depend on Lua. Bindings `arang.job.*` / `arang.workspace.*` live in `arang-lua`.
+- Every new public API returns the existing `arang_core::Result`/`Error`, or a clearly defined new error type in its own crate.
+- All new Lua bindings are **additive**; they do not change existing `arang.on/off/emit`, `arang.cwd`, `arang.fs`, keymaps, or `__arang`. This is recorded in the A7 report for orchestrator integration.

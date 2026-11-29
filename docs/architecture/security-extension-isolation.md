@@ -2,146 +2,146 @@
 
 | Metadata | Value |
 |---|---|
-| Dokumen | `docs/architecture/security-extension-isolation.md` |
+| Document | `docs/architecture/security-extension-isolation.md` |
 | Task | `a3-extension-isolation` |
 | Status | Draft audit (Phase 0) |
-| Tanggal | 2026-11-29 |
-| Scope | Threat model plugin, skema capability, lifecycle, perbandingan boundary isolasi |
+| Date | 2026-11-29 |
+| Scope | Plugin threat model, capability scheme, lifecycle, isolation boundary comparison |
 
-## 1. Ringkasan
+## 1. Summary
 
-Arang saatini menjalankan seluruh perilaku editor dalam satu runtime Lua tunggal yang langsung dijalankan oleh `Host` Rust. Plugin/config dimuat dari berkas sistem tanpa sandbox, dan API `arang.fs` memungkinkan akses path bebas ke seluruh sistem. Hal ini berarti ekstensikujuan komunitas (yang belum tentu tepercaya) punya kapasitas penuh terhadap berkas, proses (melalui chdir/cwd/loadfile), dan state editor lain. Dokumen ini mencatat ancaman berdasarkan kenyataan implementasi saat ini, merumuskan skema capability dengan default deny, menentukan lifecycle load→activate→suspend→unload, membandingkan 3 opsi boundary isolasi, dan membedaskan error containment dari security containment.
+Arang currently runs all editor behavior in a single Lua runtime executed directly by the Rust `Host`. Plugins/config are loaded from system files without a sandbox, and the `arang.fs` API allows unrestricted path access across the whole system. This means community-targeted extensions (which are not necessarily trusted) have full power over files, processes (via chdir/cwd/loadfile), and other editor state. This document records threats based on the current implementation, formulates a capability scheme with default deny, defines the load→activate→suspend→unload lifecycle, compares 3 isolation boundary options, and distinguishes error containment from security containment.
 
-## 2. Lingkup dan asumsi
+## 2. Scope and assumptions
 
-- Sumber kenyataan: kode di worktree ini (`crates/arang-lua/src/`, `runtime/arang/mode.lua`), tidak asumsi tentang direncana Phase 1+.
-- Plugin = berkas `.lua` yang dimuat oleh host dari direktori plugin (config/plugins, project `.arang`, runtime, dan `plugin_dir` opsi).
-- "Plugin biasa" = ekstensi pihak ketiga yang dijalankan oleh pengguna tanpa audit kode.
-- Tidak ada perubahan kode ke repo dalam tugas ini; ini adalah dokumen audit/spec saja.
-- Bahasa laporan: Bahasa Indonesia santai.
+- Source of truth: the code in this worktree (`crates/arang-lua/src/`, `runtime/arang/mode.lua`), not assumptions about what Phase 1+ may plan.
+- Plugin = a `.lua` file loaded by the host from plugin directories (config/plugins, project `.arang`, runtime, and the `plugin_dir` option).
+- "Ordinary plugin" = a third-party extension run by the user without a code audit.
+- No code changes to the repo in this task; this is an audit/spec document only.
+- Report language: plain English.
 
-## 3. Threat model (berdasarkan kenyataan sekarang)
+## 3. Threat model (based on the current implementation)
 
-### 3.1 Titik terpapar
+### 3.1 Exposed surfaces
 
-| Ancaman | Lokasi kode | Gambaran |
+| Threat | Code location | Description |
 |---|---|---|
-| Plugin dimuat otomatis dari direktori sistem | `crates/arang-lua/src/host.rs:161-177` | `plugin_dir` di-scan, semua `.lua` dijalankan via `load_file` tanpa tanda tangan/verifikasi. |
-| `package.path` mencakup banyak direktori | `crates/arang-lua/src/host.rs:99-119` | Config dir, `config/plugins`, `.arang` di cwd, dan runtime dir. Plugin dapat `require` modul dari direktori ini tanpa batasan. |
-| Eksekusi Lua arbitrer via CLI/runtime | `runtime/arang/mode.lua:781-800` | Command `:lua <chunk>` dan `:source <file>` menjalankan `load`/`loadfile` + `pcall`. Siapa pun yang dapat mengetik perintah dapat menjalankan kode bebas di proses editor. |
-| API filesystem tanpa batas path | `crates/arang-lua/src/api.rs:701-855` | `arang.fs.read/write/exists/is_dir/list/walk/cwd/chdir/mkdir/abs` langsung memanggil `std::fs`/`std::env` tanpa sand path, allowlist, atau cek root kerja. |
-| Registrasi command global tanpa capability | `crates/arang-lua/src/api.rs:977-1044` | `arang.cmd.register` menambahkan fungsi Lua ke tabel commands global; setiap plugin dapat mendaftarkan command dengan nama apa pun dan menjalankannya. |
-| Hook/event global tunggal | `crates/arang-lua/src/prelude.rs:40-51`, `crates/arang-lua/src/host.rs:411-418` | Satu tabel hooks global; `buffer:change` dan event lain diemit ke semua pemandu tanpa scope per-plugin. |
-| State Lua tunggal, tidak `Send` | `crates/arang-lua/src/shared.rs:12-21`, `crates/arang-lua/src/host.rs:57-64` | Satu instance `Lua` dibungkus `Rc<RefCell<...>>`; tidak ada isolasi antar plugin di dalam proses. |
+| Plugins loaded automatically from system directories | `crates/arang-lua/src/host.rs:161-177` | `plugin_dir` is scanned and every `.lua` file is run via `load_file` without signature/verification. |
+| `package.path` covers many directories | `crates/arang-lua/src/host.rs:99-119` | Config dir, `config/plugins`, `.arang` in cwd, and runtime dir. A plugin can `require` modules from these directories without restriction. |
+| Arbitrary Lua execution via CLI/runtime | `runtime/arang/mode.lua:781-800` | Commands `:lua <chunk>` and `:source <file>` run `load`/`loadfile` + `pcall`. Anyone who can type a command can run arbitrary code in the editor process. |
+| Filesystem API with no path boundary | `crates/arang-lua/src/api.rs:701-855` | `arang.fs.read/write/exists/is_dir/list/walk/cwd/chdir/mkdir/abs` call `std::fs`/`std::env` directly, with no path sandbox, allowlist, or working-root check. |
+| Global command registration without capability | `crates/arang-lua/src/api.rs:977-1044` | `arang.cmd.register` adds a Lua function to the global command table; any plugin can register a command under any name and then run it. |
+| Single global hook/event bus | `crates/arang-lua/src/prelude.rs:40-51`, `crates/arang-lua/src/host.rs:411-418` | One global hooks table; `buffer:change` and other events are emitted to all subscribers with no per-plugin scope. |
+| Single Lua state, not `Send` | `crates/arang-lua/src/shared.rs:12-21`, `crates/arang-lua/src/host.rs:57-64` | One `Lua` instance wrapped in `Rc<RefCell<...>>`; no isolation between plugins in the process. |
 
-### 3.2 Dampak jika plugin kompromi
+### 3.2 Impact if a plugin is compromised
 
-Karena tidak ada boundary antara plugin, host, dan editor:
+Because there is no boundary between plugins, the host, and the editor:
 
-1. **Berkas**: baca/tulis sembarang path (`arang.fs.read`, `arang.fs.write`), termasuk konfigurasi sistem, kunci SSH, dan berkas editor lain.
-2. **Proses/direktori kerja**: `arang.fs.chdir` + `arang.fs.cwd` mengubah cwd proses seluruh editor, yang memengaruhi resolusi path relatif untuk semua komponen.
-3. **Editor**: overwrite command bawaan, tangkap semua event buffer/key, tambah overlay, modifikasi keymap, inject konten buffer sembarang.
-4. **Proses host**: eksekusi chunk Lua arbitrer melalui `:lua`/`:source` berarti eksekusi kode setara dengan yang dilakukan oleh proses host itu sendiri (tidak ada sandbox proses).
-5. **Kerugian data lain-plugin**: karena state tunggal, satu plugin dapat mengganggu state, command, atau overlay plugin lain.
+1. **Files**: read/write any path (`arang.fs.read`, `arang.fs.write`), including system configuration, SSH keys, and other editors' files.
+2. **Process/working directory**: `arang.fs.chdir` + `arang.fs.cwd` change the process cwd for the whole editor, affecting relative path resolution for every component.
+3. **Editor**: overwrite built-in commands, capture all buffer/key events, add overlays, modify keymaps, inject arbitrary buffer content.
+4. **Host process**: arbitrary Lua chunk execution via `:lua`/`:source` means executing code with the same power as the host process itself (no process sandbox).
+5. **Cross-plugin data harm**: because state is shared, one plugin can interfere with another plugin's state, commands, or overlays.
 
-## 4. Skema capability
+## 4. Capability scheme
 
-Setiap capability memiliki ID, deskripsi, dan default untuk plugin biasa (default deny). Capability dicoret per-plugin melalui manifest (lihat A9) dan dipilih saat aktivasi.
+Each capability has an ID, a description, and a default for ordinary plugins (default deny). Capabilities are listed per plugin through the manifest (see A9) and selected at activation.
 
-| Capability | Default plugin biasa | Keterangan |
+| Capability | Ordinary plugin default | Description |
 |---|---|---|
-| `fs.read:<prefix>` | Deny | Baca berkas hanya di bawah prefix yang diizinkan. |
-| `fs.write:<prefix>` | Deny | Tulis berkas hanya di bawah prefix yang diizinkan. |
-| `fs.list:<prefix>` | Deny | Daftar direktori hanya di bawah prefix yang diizinkan. |
-| `fs.cwd` | Deny | Baca/mengubah working directory proses. |
-| `buffer.edit` | Allow (terbatas buffer milik plugin) | Edit buffer; buffer milik editor lain membutuhkan capability sendiri. |
-| `command.register` | Allow (namespace prefixed) | Daftarkan command dengan id `plugin.nama`; tidak boleh menimpa command bawaan tanpa izin eksplisit. |
-| `ui.overlay` | Allow | Tambah overlay UI; dibatasi durasi/zona layar. |
-| `shell.exec` | Deny | Jalankan proses eksternal (belum ada API, tapi direncanakan). |
-| `event.emit:*` | Allow (event sendiri) | Emit event dengan prefix plugin; event sistem membutuhkan izin. |
-| `event.subscribe:*` | Allow (event sendiri) | Langgan event; event sistem membutuhkan izin. |
-| `runtime.load` | Deny | Muat runtime/modul Lua tambahan. |
-| `config.write` | Deny | Tuliskan konfigurasi editor. |
+| `fs.read:<prefix>` | Deny | Read files only under the allowed prefix. |
+| `fs.write:<prefix>` | Deny | Write files only under the allowed prefix. |
+| `fs.list:<prefix>` | Deny | List directories only under the allowed prefix. |
+| `fs.cwd` | Deny | Read/change the process working directory. |
+| `buffer.edit` | Allow (limited to plugin-owned buffers) | Edit buffers; buffers owned by other editors require their own capability. |
+| `command.register` | Allow (prefixed namespace) | Register a command with id `plugin.nama`; must not override built-in commands without explicit permission. |
+| `ui.overlay` | Allow | Add UI overlays; bounded by duration/screen zone. |
+| `shell.exec` | Deny | Run external processes (no API yet, but planned). |
+| `event.emit:*` | Allow (own events) | Emit events with the plugin prefix; system events require permission. |
+| `event.subscribe:*` | Allow (own events) | Subscribe to events; system events require permission. |
+| `runtime.load` | Deny | Load additional Lua runtime/modules. |
+| `config.write` | Deny | Write editor configuration. |
 
-**Aturan default deny**: capability yang tidak secara eksplisit diizinkan dalam manifest plugin ditolak saat aktivasi. Plugin yang meminta capability berisiko harus menampilkan peringatan saat instalasi/aktivasi.
+**Default deny rule**: any capability not explicitly allowed in the plugin manifest is rejected at activation. Plugins requesting risky capabilities must show a warning at install/activation time.
 
-## 5. Lifecycle plugin
+## 5. Plugin lifecycle
 
-Setiap plugin melalui tahap berikut. State yang dialokasikan pada masing-masing tahap harus dibersihkan pada tahap sebelumnya saat unload/suspend.
+Every plugin goes through the following stages. State allocated at each stage must be cleaned up when leaving that stage on unload/suspend.
 
 ```
 load → activate → suspend → (resume) → unload
 ```
 
-| Tahap | Apa yang terjadi | Apa yang harus dibersihkan saat keluar |
+| Stage | What happens | What must be cleaned up on exit |
 |---|---|---|
-| **load** | Baca berkas `.lua`, validasi manifest, sandbox/compile. Tidak ada efek samping editor. | — |
-| **activate** | Daftarkan hook, command, overlay, keymap, timer; muat buffer awal jika perlu. | Saat suspend/unload: hapus semua hook (id), command (id/nama), overlay (id), keymap yang didaftarkan, dan batalkan timer. |
-| **suspend** | Nonaktifkan sementara tanpa membuang kode. | — |
-| **resume** | Kembalikan hook/command/overlay yang sebelumnya dicabut. | — |
-| **unload** | Buang semua state terkait plugin dari `__arang` (commands, hooks, overlays, prompts, ui hooks). | Semua: hook, command, overlay, keymap, timer, prompt, buffer terkait plugin. Tidak boleh ada orphan reference ke fungsi/plugin yang sudah dibuang. |
+| **load** | Read the `.lua` file, validate the manifest, sandbox/compile. No editor side effects. | — |
+| **activate** | Register hooks, commands, overlays, keymaps, timers; load an initial buffer if needed. | On suspend/unload: remove all registered hooks (IDs), commands (IDs/names), overlays (IDs), keymaps, and cancel timers. |
+| **suspend** | Temporarily disable without discarding code. | — |
+| **resume** | Restore hooks/commands/overlays that were previously removed. | — |
+| **unload** | Discard all plugin-related state from `__arang` (commands, hooks, overlays, prompts, ui hooks). | Everything: hooks, commands, overlays, keymaps, timers, prompts, plugin-owned buffers. No orphan references to discarded functions/plugins. |
 
-Contoh cleanup yang harus diimplementasi saat unload plugin `X`:
+Example cleanup that must be implemented when unloading plugin `X`:
 
-- `__arang.remove_hook(id)` untuk setiap hook yang didaftarkan.
+- `__arang.remove_hook(id)` for every registered hook.
 - `__arang.commands[X.<cmd>] = nil` / `arang.cmd.remove`.
 - `__arang.remove_overlay(id)`.
-- Hapus entri keymap yang dimiliki plugin.
-- Batalkan timer/interval yang dimiliki plugin.
-- Hapus prompt pending yang dimiliki plugin.
-- Jika plugin menyimpan referensi ke buffer lain, lepaskan referensi tersebut.
+- Remove keymap entries owned by the plugin.
+- Cancel timers/intervals owned by the plugin.
+- Remove pending prompts owned by the plugin.
+- If the plugin holds references to other buffers, release those references.
 
-## 6. Perbandingan opsi boundary isolasi
+## 6. Isolation boundary options compared
 
-| Opsi | Cara kerja | Kelebihan | Kekurangan | Rekomendasi Phase 1 |
+| Option | How it works | Advantages | Disadvantages | Phase 1 recommendation |
 |---|---|---|---|---|
-| **A. Lua sandbox per-modul** | Satu proses Lua, setiap plugin dijalankan dengan `setfenv`/environment tabel terpisah, capability dicek di lapisan API Rust sebelum tindakan dieksekusi. | Mudah diimplementasi, overhead kecil, satu event loop, kompatibel dengan runtime Lua saat ini. | Tidak melindungi dari Lua yang membongkar environment (`_G`, `debug`), tidak mencegah penggunaan CPU/memori berlebih, satu panic/error bisa menurunkan seluruh proses. | **Direkomendasikan untuk Phase 1** sebagai langkah pertama: capability check di API + environment terpisah per plugin. |
-| **B. Process isolation** | Setiap plugin dijalankan dalam proses terpisah, berkomunikasi dengan host melalui socket/stdio/JSON-RPC. | Isolasi proses sebenarnya (OS menciptakan boundary), crash plugin tidak membunuh editor, bisa dibatasi sumber daya oleh OS. | Overhead startup/memori, komunikasi lebih lambat, kompleksitas IPC tinggi, Rust `mlua` satu proses sulit dibagi tanpa rewriting signifikan. | Riset untuk Phase 2+, bukan Phase 1. |
-| **C. WASM** | Plugin dikompilasi ke WASM, dijalankan dalam runtime WASM dengan capability host yang terbatas. | Sandbox memori yang kuat, portabel, bahasa plugin bebas (tidak hanya Lua). | Membutuhkan runtime WASM baru di Rust, API host harus dirancang ulang, ecosystem Lua saat ini tidak langsung kompatibel. | Riset jangka panjang; tidak untuk Phase 1. |
+| **A. Per-module Lua sandbox** | One Lua process, each plugin runs with `setfenv`/a separate table environment, capabilities checked at the Rust API layer before an action executes. | Easy to implement, low overhead, one event loop, compatible with the current Lua runtime. | Does not protect against Lua that escapes the environment (`_G`, `debug`), does not prevent excessive CPU/memory use, one panic/error can take down the whole process. | **Recommended for Phase 1** as a first step: capability checks in the API + a separate environment per plugin. |
+| **B. Process isolation** | Each plugin runs in a separate process, communicating with the host via socket/stdio/JSON-RPC. | Real process isolation (the OS creates the boundary), a plugin crash does not kill the editor, resources can be limited by the OS. | Startup/memory overhead, slower communication, high IPC complexity, single-process Rust `mlua` is hard to split without significant rewriting. | Research for Phase 2+, not Phase 1. |
+| **C. WASM** | Plugins are compiled to WASM and run in a WASM runtime with limited host capabilities. | Strong memory sandbox, portable, plugin language is unrestricted (not only Lua). | Requires a new WASM runtime in Rust, the host API must be redesigned, the current Lua ecosystem is not directly compatible. | Long-term research; not for Phase 1. |
 
-**Rekomendasi**: mulai dengan **A (Lua sandbox per-modul + capability check di API Rust)** untuk Phase 1 karena biaya migrasi terendah dan langsung menutupi ancaman utama (akses fs bebas, command tanpa batasan). Opsi B dan C dicatat sebagai riset, tidak diimplementasikan sekarang.
+**Recommendation**: start with **A (per-module Lua sandbox + capability checks in the Rust API)** for Phase 1 because it has the lowest migration cost and directly covers the main threats (unrestricted fs access, unbounded commands). Options B and C are recorded as research, not implemented now.
 
-## 7. Error containment bukan security containment
+## 7. Error containment is not security containment
 
-Implementasi saat ini sudah memiliki mekanisme error containment, yang sering disalahpahami sebagai isolasi keamanan:
+The current implementation already has error containment mechanisms, which are often mistaken for security isolation:
 
-- **Recursion limit 16** pada `__arang.emit` (`crates/arang-lua/src/prelude.rs:65-79`): mencegah loop event tak terhingga, tetapi hanya membatasi kedalami emit, bukan mencegah plugin mencuri berkas.
-- **`xpcall` + traceback** pada `__arang.safe` (`crates/arang-lua/src/prelude.rs:32-38`): menangkap error Lua agar editor tidak crash, tetapi error yang ditangkap tetap berada di dalam proses yang sama.
-- **Hook error dedup** (`crates/arang-lua/src/host.rs:431-447`): `report_hook_error` mencatat setiap hook hanya sekali agar log tidak terflu, bukan membatasi akses plugin.
+- **Recursion limit 16** on `__arang.emit` (`crates/arang-lua/src/prelude.rs:65-79`): prevents infinite event loops, but only bounds emit depth; it does not stop a plugin from stealing files.
+- **`xpcall` + traceback** on `__arang.safe` (`crates/arang-lua/src/prelude.rs:32-38`): catches Lua errors so the editor does not crash, but the caught error stays inside the same process.
+- **Hook error dedup** (`crates/arang-lua/src/host.rs:431-447`): `report_hook_error` logs each hook only once to avoid flooding the log; it does not restrict plugin access.
 
-Kesimpulan: mekanisme di atas menjaga editor tetap berjalan saat plugin error, **tetapi tidak mencegah plugin berbuat berbahaya**. Security isolation membutuhkan boundary capability (bagian 4 dan 6), bukan hanya penanganan error.
+Conclusion: the mechanisms above keep the editor running when a plugin errors, **but they do not prevent a plugin from doing harm**. Security isolation requires a capability boundary (sections 4 and 6), not just error handling.
 
-## 8. Implikasi pengujian
+## 8. Testing implications
 
-Berikut harus diverifikasi sebelum capability enforcement diterapkan:
+The following must be verified before capability enforcement is applied:
 
-1. Plugin tidak dapat membaca berkas di luar prefix yang diizinkan (`arang.fs.read` dengan path traversal `../`).
-2. Plugin tidak dapat menulis ke luar prefix yang diizinkan.
-3. Plugin tidak dapat menimpa command bawaan editor tanpa izin eksplisit.
-4. Unload plugin membersihkan semua hook/command/overlay/timer yang terdaftar (tidak ada orphan).
-5. Event recursion limit masih aktif setelah capability layer ditambahkan.
-6. Satu plugin yang error tidak menghentikan event plugin lain (xpcall tetap berfungsi).
+1. A plugin cannot read files outside the allowed prefix (`arang.fs.read` with `../` path traversal).
+2. A plugin cannot write outside the allowed prefix.
+3. A plugin cannot override built-in editor commands without explicit permission.
+4. Plugin unload cleans up all registered hooks/commands/overlays/timers (no orphans).
+5. The event recursion limit is still active after the capability layer is added.
+6. One erroring plugin does not stop other plugins' events (xpcall still works).
 
-Pengujian ini dilakukan dengan skenario Lua di dalam satu proses; tidak perlu dependency baru.
+These tests use Lua scenarios inside a single process; no new dependencies are needed.
 
-## 9. Risiko dan yang belum selesai
+## 9. Risks and open items
 
-- Belum ada implementasi capability enforcement di kode; dokumen ini hanya spesifikasi dan threat model.
-- Tidak ada format manifest plugin yang resmi (tergantung A9).
-- Tidak ada tanda tangan/verifikasi berkas plugin saat load.
-- `package.path` masih mencakup direktori luas; membatasi `require` per-plugin membutuhkan perubahan `package.path` per environment Lua.
-- Boundary process/WASM belum ditentukan secara teknis detail.
+- No capability enforcement is implemented in code yet; this document is only a spec and threat model.
+- There is no official plugin manifest format (depends on A9).
+- No signature/verification of plugin files at load time.
+- `package.path` still covers broad directories; restricting `require` per plugin requires changing `package.path` per Lua environment.
+- Process/WASM boundaries are not technically specified in detail yet.
 
-## 10. Rekomendasi untuk orchestrator
+## 10. Recommendations for the orchestrator
 
-1. Terima skema capability (bagian 4) sebagai acakontrak untuk API plugin Phase 1.
-2. Pilih opsi A (Lua sandbox per-modul + capability check di API Rust) untuk Phase 1; catat B dan C sebagai riset.
-3. Terapkan default deny untuk `fs.read`/`fs.write`/`fs.cwd`/`shell.exec` sebelum plugin komunitas diaktifkan secara default.
-4. Pastikan lifecycle unload membersihkan seluruh state plugin (bagian 5) agar tidak ada orphan reference.
-5. Jangan menganggap recursion limit/xpcall sebagai isolasi keamanan (bagian 7).
+1. Accept the capability scheme (section 4) as the contract for the Phase 1 plugin API.
+2. Choose option A (per-module Lua sandbox + capability checks in the Rust API) for Phase 1; record B and C as research.
+3. Apply default deny for `fs.read`/`fs.write`/`fs.cwd`/`shell.exec` before community plugins are enabled by default.
+4. Ensure the unload lifecycle cleans up all plugin state (section 5) so no orphan references remain.
+5. Do not treat recursion limit/xpcall as security isolation (section 7).
 
-## 11. Daftar file yang disentuh (dokumen baru)
+## 11. Files touched (new document)
 
-- `docs/architecture/security-extension-isolation.md` (baru) — deliverable a3.
+- `docs/architecture/security-extension-isolation.md` (new) — deliverable a3.
 
-Tidak ada kode sumber yang diubah dalam tugas ini.
+No source code was changed in this task.

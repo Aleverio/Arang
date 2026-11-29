@@ -1,83 +1,83 @@
-# Module Manifest v0 — spesifikasi interoperabilitas
+# Module Manifest v0 — interoperability specification
 
-**Status:** draft Phase 0. Spesifikasi ini belum diimplementasikan dan tidak mengubah kode, bind, atau dependency mana pun.  
-**Pemilik keputusan:** Arang Phase 0 (task A9). Bagian capability mengikuti A3; bagian command/event mengikuti A6.  
-**Tujuan:** format manifest yang bisa dipakai implementasi loader mana pun, tanpa package manager wajib.
+**Status:** Phase 0 draft. This specification is not implemented and does not change any code, bindings, or dependencies.\
+**Decision owner:** Arang Phase 0 (task A9). The capability section follows A3; the command/event section follows A6.\
+**Goal:** a manifest format usable by any loader implementation, without a mandatory package manager.
 
 ---
 
-## 1. Ruang lingkup dan istilah
+## 1. Scope and terminology
 
-- **Modul**: satu unit distribusi yang bisa diaktifkan/dinonaktifkan. Bisa berupa plugin, runtime alternatif, komponen (syntax, picker), theme, atau dukungan bahasa.
-- **Manifest**: file `arang-module.toml` di direktori modul. Isinya metadata + deklarasi, **bukan** kode dan **bukan** jaminan keamanan.
-- **Host**: pihak yang membaca manifest, memvalidasi, memutuskan grant, dan memanggil hook. Host resmi adalah `arang-lua`, tapi spesifikasi ini tidak mengharuskannya.
-- **Produksi vs konsumsi**: modul mendeklarasikan `requested`; host yang memutuskan `granted`. Manifest tidak pernah berisi `granted` karena itu kebijakan host.
+- **Module**: one distributable unit that can be activated/deactivated. It may be a plugin, alternative runtime, component (syntax, picker), theme, or language support.
+- **Manifest**: the `arang-module.toml` file in the module directory. It contains metadata + declarations, **not** code and **not** a security guarantee.
+- **Host**: the party that reads the manifest, validates it, decides grants, and calls hooks. The official host is `arang-lua`, but this specification does not require it.
+- **Production vs consumption**: the module declares `requested`; the host decides `granted`. A manifest never contains `granted` because that is host policy.
 
-Yang **tidak** diatur di sini: cara mengunduh modul, format registry, format lockfile, tanda tangan kriptografi, dan mekanisme pembayaran. Itu wilayah komunitas.
+Not defined here: how to download modules, registry format, lockfile format, cryptographic signatures, and payment mechanisms. Those are community territory.
 
-## 2. Keadaan sekarang (bukti kode)
+## 2. Current state (code evidence)
 
-| Fakta | Bukti |
+| Fact | Evidence |
 |---|---|
-| Versi host = `0.1.1`; Lua = 5.4 via mlua | `Cargo.toml:6`, `Cargo.toml:15` |
-| `arang.version` diambil dari `CARGO_PKG_VERSION`, `arang.api_version` angka tetap `1` | `crates/arang-lua/src/api.rs:17-18` |
-| Plugin di-scan sebagai `*.lua` di `<config>/plugins`, diurutkan, lalu dieksekusi satu per satu | `crates/arang-lua/src/host.rs:161-177` |
-| `package.path` mencakup config, `config/plugins`, project `.arang`, dan runtime | `crates/arang-lua/src/host.rs:99-119` |
-| `arang.fs.read/write/exists/is_dir/list/walk` memakai path apa adanya tanpa batas | `crates/arang-lua/src/api.rs:701-855` |
-| `:lua` dan `:source` mengeksekusi chunk arbitrer | `runtime/arang/mode.lua:781-800` |
-| Registry `__arang` global: `commands`, `hooks`, `overlays`, `prompts`, `ui`; ID global monoton | `crates/arang-lua/src/prelude.rs:6-19` |
-| Command di-register/dicari/remove lewat tabel global Lua, tanpa schema argumen | `crates/arang-lua/src/api.rs:977-1044`, `crates/arang-lua/src/prelude.rs:40-51` |
-| Event masih string: `arang.on/off/emit`, host emit `buffer:change` dengan integer ID | `crates/arang-lua/src/api.rs:27-48`, `crates/arang-lua/src/host.rs:411-418` |
-| Kernel hanya punya `Action { name, args }`, bukan descriptor command | `crates/arang-core/src/keymap.rs:9-42` |
-| Config dir, plugin dir, dan flag CLI menentukan sumber modul | `crates/arang/src/lib.rs:23-35`, `crates/arang/src/lib.rs:122-150` |
-| Tidak ada crate `toml` di lockfile; `semver`/`serde` hanya transitif | `Cargo.lock` (tidak ada entri `name = "toml"`; entri `semver` dan `serde` ada) |
+| Host version = `0.1.1`; Lua = 5.4 via mlua | `Cargo.toml:6`, `Cargo.toml:15` |
+| `arang.version` comes from `CARGO_PKG_VERSION`, `arang.api_version` is a fixed `1` | `crates/arang-lua/src/api.rs:17-18` |
+| Plugins are scanned as `*.lua` in `<config>/plugins`, sorted, then executed one by one | `crates/arang-lua/src/host.rs:161-177` |
+| `package.path` includes config, `config/plugins`, project `.arang`, and runtime | `crates/arang-lua/src/host.rs:99-119` |
+| `arang.fs.read/write/exists/is_dir/list/walk` use paths as-is without limits | `crates/arang-lua/src/api.rs:701-855` |
+| `:lua` and `:source` execute arbitrary chunks | `runtime/arang/mode.lua:781-800` |
+| Global `__arang` registry: `commands`, `hooks`, `overlays`, `prompts`, `ui`; monotonically increasing global IDs | `crates/arang-lua/src/prelude.rs:6-19` |
+| Commands are registered/looked up/removed via a global Lua table, with no argument schema | `crates/arang-lua/src/api.rs:977-1044`, `crates/arang-lua/src/prelude.rs:40-51` |
+| Events are still strings: `arang.on/off/emit`, host emits `buffer:change` with an integer ID | `crates/arang-lua/src/api.rs:27-48`, `crates/arang-lua/src/host.rs:411-418` |
+| The kernel only has `Action { name, args }`, not command descriptors | `crates/arang-core/src/keymap.rs:9-42` |
+| Config dir, plugin dir, and CLI flags determine module sources | `crates/arang/src/lib.rs:23-35`, `crates/arang/src/lib.rs:122-150` |
+| No `toml` crate in the lockfile; `semver`/`serde` are only transitive | `Cargo.lock` (no `name = "toml"` entry; `semver` and `serde` entries exist) |
 
-**Konsekuensi:** manifest v0 bersifat **additif**. Plugin lama `plugins/*.lua` tetap jalan seperti sekarang (tidak ada bind yang diubah). Manifest baru tidak otomatis membuat `arang.fs` aman; enforcement capability adalah kerja A3/host.
+**Consequence:** manifest v0 is **additive**. Old `plugins/*.lua` plugins keep working as now (no bindings changed). A new manifest does not automatically make `arang.fs` safe; capability enforcement is the work of A3/host.
 
-## 3. Format file
+## 3. File format
 
-- Nama: `arang-module.toml`, satu file per modul, UTF-8, TOML 1.0.
-- Kunci memakai `snake_case`. Field yang tidak dikenal **ditolak**, kecuali berada di bawah namespace `[x.<vendor>]` (diabaikan implementasi lain).
-- Path relatif terhadap direktori manifest. `entry` wajib relatif dan tidak boleh mengandung `..`.
-- Semua field bertipe string, array of string, atau tabel seperti ditulis di bawah. Tidak ada ekspresi/evaluasi di manifest.
+- Name: `arang-module.toml`, one file per module, UTF-8, TOML 1.0.
+- Keys use `snake_case`. Unknown fields are **rejected**, unless under the `[x.<vendor>]` namespace (ignored by other implementations).
+- Paths are relative to the manifest directory. `entry` must be relative and must not contain `..`.
+- All fields are strings, arrays of strings, or tables as written below. No expressions/evaluation in the manifest.
 
 ### 3.1 Field
 
-Tujuh kelompok yang harus ada di format ini: **identity** (`module.id`), **version** (`module.version`), **dependency declarations** (`dependencies.*`), **API contract range** (`api.contract` + `api.min_host`/`api.max_host`), **capability declarations** (`capabilities.*`), **compatibility metadata** (`compatibility.*`), dan **lifecycle hooks** (`lifecycle.*`).
+Seven groups must be present in this format: **identity** (`module.id`), **version** (`module.version`), **dependency declarations** (`dependencies.*`), **API contract range** (`api.contract` + `api.min_host`/`api.max_host`), **capability declarations** (`capabilities.*`), **compatibility metadata** (`compatibility.*`), and **lifecycle hooks** (`lifecycle.*`).
 
-| Field | Wajib | Tipe / aturan | Fungsi |
+| Field | Required | Type / rule | Purpose |
 |---|---|---|---|
-| `schema` | ya | literal `arang/module-manifest/v0` | Versi spesifikasi; beda nilai → ditolak |
-| `module.id` | ya | identifier unik, lowercase, dotted, ≤128 char | Identitas. `arang.*` reserved untuk modul resmi |
-| `module.name` | ya | string, ≤80 char | Nama tampilan, boleh Bahasa Indonesia |
-| `module.version` | ya | SemVer 2.0.0 tanpa prefix `v` | Versi modul |
-| `module.kind` | ya | `plugin` / `runtime` / `component` / `theme` / `language` | Menentukan jalur aktivasi |
-| `module.entry` | ya | path relatif ke file Lua | Titik masuk; hook dirujuk sebagai fungsi yang diekspor entry ini |
-| `module.description` | tidak | string | Keterangan singkat |
-| `module.authors` | tidak | array string | Credit |
-| `module.license` | ya | SPDX identifier | Contoh `Apache-2.0`, `MIT` |
-| `module.homepage`, `module.repository` | tidak | URL | Metadata, tidak dipakai loader |
-| `api.contract` | ya | `lua-api-v0` untuk Phase 0 | Kontrak runtime/API, bukan angka `api_version` |
-| `api.min_host`, `api.max_host` | ya | SemVer requirement | Rentang versi host yang didukung; `max_host` wajib |
-| `api.lua` | tidak | `5.4` di Phase 0 | Versi Lua yang diharapkan |
-| `dependencies.<id>.version` | ya per entri | SemVer requirement | Ketergantungan; kunci = `module.id` |
-| `dependencies.<id>.optional` | tidak | bool, default `false` | `true` → boleh degradasi kalau tidak ada |
-| `dependencies.<id>.purpose` | tidak | string | Alasan, dipakai pesan error |
-| `capabilities.requested` | tidak | array nama capability | Hak yang diminta; **default deny** bila kosong |
-| `capabilities.scopes.<name>` | tidak | tabel | Parameter scope, mis. prefix untuk `fs.read`/`fs.write`/`fs.list` |
-| `compatibility.profiles` | tidak | array `full`/`minimal`/`lightweight`/`embedded`/`development` | Profil build yang didukung (PRD §10) |
-| `compatibility.platforms` | tidak | array `linux`/`macos`/`windows`/`embedded` | Target yang didukung |
-| `compatibility.replaces`, `compatibility.conflicts` | tidak | array `module.id` | Negosiasi antar modul alternatif |
-| `lifecycle.<hook>` | tidak | nama fungsi di `entry`, mis. `M.on_load` | Hook; tidak boleh inline Lua |
-| `provides.commands.<name>` | tidak | tabel `{ args = [...], capability = "..." }` | Metadata command untuk A6/discovery |
-| `provides.events.<name>` | tidak | tabel `{ args = [...] }` | Metadata event typed untuk A6 |
-| `x.<vendor>.*` | tidak | bebas | Extension namespace; diabaikan host resmi |
+| `schema` | yes | literal `arang/module-manifest/v0` | Specification version; different value → rejected |
+| `module.id` | yes | unique identifier, lowercase, dotted, ≤128 chars | Identity. `arang.*` reserved for official modules |
+| `module.name` | yes | string, ≤80 chars | Display name |
+| `module.version` | yes | SemVer 2.0.0 without `v` prefix | Module version |
+| `module.kind` | yes | `plugin` / `runtime` / `component` / `theme` / `language` | Determines the activation path |
+| `module.entry` | yes | relative path to a Lua file | Entry point; hooks are referenced as functions exported by this entry |
+| `module.description` | no | string | Short description |
+| `module.authors` | no | string array | Credit |
+| `module.license` | yes | SPDX identifier | Examples `Apache-2.0`, `MIT` |
+| `module.homepage`, `module.repository` | no | URL | Metadata, not used by the loader |
+| `api.contract` | yes | `lua-api-v0` for Phase 0 | Runtime/API contract, not an `api_version` number |
+| `api.min_host`, `api.max_host` | yes | SemVer requirement | Supported host version range; `max_host` required |
+| `api.lua` | no | `5.4` in Phase 0 | Expected Lua version |
+| `dependencies.<id>.version` | yes per entry | SemVer requirement | Dependency; key = `module.id` |
+| `dependencies.<id>.optional` | no | bool, default `false` | `true` → may degrade if missing |
+| `dependencies.<id>.purpose` | no | string | Reason, used in error messages |
+| `capabilities.requested` | no | array of capability names | Requested rights; **default deny** when empty |
+| `capabilities.scopes.<name>` | no | table | Scope parameters, e.g. prefixes for `fs.read`/`fs.write`/`fs.list` |
+| `compatibility.profiles` | no | array `full`/`minimal`/`lightweight`/`embedded`/`development` | Supported build profiles (PRD §10) |
+| `compatibility.platforms` | no | array `linux`/`macos`/`windows`/`embedded` | Supported targets |
+| `compatibility.replaces`, `compatibility.conflicts` | no | array `module.id` | Negotiation between alternative modules |
+| `lifecycle.<hook>` | no | function name in `entry`, e.g. `M.on_load` | Hook; must not be inline Lua |
+| `provides.commands.<name>` | no | table `{ args = [...], capability = "..." }` | Command metadata for A6/discovery |
+| `provides.events.<name>` | no | table `{ args = [...] }` | Typed event metadata for A6 |
+| `x.<vendor>.*` | no | free-form | Extension namespace; ignored by the official host |
 
-Nama capability yang dipakai di dokumen ini sudah diselaraskan dengan A3 pada perapian ini: `fs.read`, `fs.write`, `fs.list`, `fs.cwd`, `shell.exec`, `runtime.load`, `config.write`, `buffer.edit`, `command.register`, `ui.overlay`, dan event kustom namespaced (`event.emit:*` / `event.subscribe:*` dengan event bernama `<module.id>:<event>`, mis. `statusclock:tick`, `syntax:rules:changed`). Default deny untuk plugin biasa: `fs.read`, `fs.write`, `fs.list`, `fs.cwd`, `shell.exec`, `runtime.load`, `config.write`. `buffer.edit`, `command.register`, `ui.overlay`, dan event sendiri namespaced default **bukan** deny (tidak semua sistem event: butuh izin eksplisit). Capability di luar daftar ini tidak digunakan; nama baru diurusi lewat A3, bukan di sini.
+The capability names used in this document are aligned with A3 in this refinement pass: `fs.read`, `fs.write`, `fs.list`, `fs.cwd`, `shell.exec`, `runtime.load`, `config.write`, `buffer.edit`, `command.register`, `ui.overlay`, and custom namespaced events (`event.emit:*` / `event.subscribe:*` with events named `<module.id>:<event>`, e.g. `statusclock:tick`, `syntax:rules:changed`). Default deny for ordinary plugins: `fs.read`, `fs.write`, `fs.list`, `fs.cwd`, `shell.exec`, `runtime.load`, `config.write`. `buffer.edit`, `command.register`, `ui.overlay`, and the module's own namespaced events are **not** denied by default (not all system events: explicit permission is needed). Capabilities outside this list are unused; new names are handled via A3, not here.
 
-### 3.2 Contoh minimal — modul komunitas
+### 3.2 Minimal example — community module
 
-Contoh ilustratif, bukan modul yang sudah ada di repo:
+Illustrative example, not a module that exists in the repo:
 
 ```toml
 schema = "arang/module-manifest/v0"
@@ -88,7 +88,7 @@ name = "Status Clock"
 version = "0.1.0"
 kind = "plugin"
 entry = "init.lua"
-description = "Jam di statusline"
+description = "Clock in the statusline"
 license = "MIT"
 
 [api]
@@ -121,9 +121,9 @@ on_unload = "M.on_unload"
 update_url = "https://example.invalid/arang-modules.json"
 ```
 
-### 3.3 Contoh — modul resmi (referensi)
+### 3.3 Example — official module (reference)
 
-Modul resmi adalah implementasi referensi, bukan satu-satunya pilihan. Contoh ini "membungkus" `runtime/arang/syntax.lua` yang sekarang di-`require` dari `runtime/init.lua:19`; saat ini **belum** punya manifest:
+An official module is a reference implementation, not the only choice. This example "wraps" `runtime/arang/syntax.lua`, which is currently `require`d from `runtime/init.lua:19`; it **does not yet** have a manifest:
 
 ```toml
 schema = "arang/module-manifest/v0"
@@ -134,7 +134,7 @@ name = "Syntax highlighting (referensi)"
 version = "0.1.0"
 kind = "component"
 entry = "syntax.lua"
-description = "Aturan highlight bawaan"
+description = "Default highlight rules"
 license = "Apache-2.0"
 
 [api]
@@ -160,69 +160,69 @@ on_unload = "M.teardown"
 "syntax:rules:changed" = { args = ["filetype:string"] }
 ```
 
-Prefix `arang.` sengaja dilindungi: host menolak modul komunitas yang mengklaimnya, supaya tidak menyamar sebagai komponen resmi.
+The `arang.` prefix is deliberately protected: the host rejects community modules that claim it, so they cannot impersonate official components.
 
-## 4. Validasi saat load
+## 4. Validation at load
 
-Host wajib menolak modul sebelum mengeksekusi `entry` kalau ada satu saja aturan ini terlanggar:
+The host must reject a module before executing `entry` if any of these rules is violated:
 
-1. `schema` tidak persis `arang/module-manifest/v0`.
-2. `module.id` tidak cocok pola `^(arang|[a-z0-9-]+)(\.[a-z0-9-]+)+$`, duplikat dengan modul aktif, atau memakai `arang.*` tanpa penanda resmi.
-3. `module.version` bukan SemVer valid; `api.max_host` tidak ada; `min_host`/`max_host` tidak bisa di-parse.
-4. `api.contract` tidak termasuk kontrak yang didukung host (Phase 0: hanya `lua-api-v0`).
-5. Versi host di luar `[min_host, max_host)`; `api.lua` tidak cocok dengan Lua host.
-6. Dependensi wajib tidak terpenuhi, ada siklus, atau modul bergantung pada dirinya sendiri.
-7. Capability yang diminta tidak dikenal / tidak bisa diberikan host. Opsi `optional = true` pada dependensi tidak otomatis membuat capability opsional — itu lewat kebijakan A3.
-8. `entry` keluar dari direktori modul atau hook tidak resolvable menjadi fungsi setelah `require`.
-9. ID command di `provides.commands` bentrok dengan command aktif lain; nama event tidak diawali segmen `module.id` (disarankan, bukan hard error di v0).
-10. Field tidak dikenal di luar `[x.<vendor>]`.
+1. `schema` is not exactly `arang/module-manifest/v0`.
+2. `module.id` does not match pattern `^(arang|[a-z0-9-]+)(\.[a-z0-9-]+)+$`, duplicates an active module, or uses `arang.*` without an official marker.
+3. `module.version` is not valid SemVer; `api.max_host` is missing; `min_host`/`max_host` cannot be parsed.
+4. `api.contract` is not among the host-supported contracts (Phase 0: only `lua-api-v0`).
+5. Host version outside `[min_host, max_host)`; `api.lua` does not match the host Lua.
+6. Required dependencies unmet, a cycle exists, or the module depends on itself.
+7. Requested capability is unknown or cannot be granted by the host. A dependency's `optional = true` does not automatically make a capability optional — that is via A3 policy.
+8. `entry` escapes the module directory or a hook is not resolvable to a function after `require`.
+9. A command ID in `provides.commands` conflicts with another active command; an event name is not prefixed with the `module.id` segment (recommended, not a hard error in v0).
+10. Unknown fields outside `[x.<vendor>]`.
 
-Error harus menyebut field yang salah dan alasannya. Kalau nanti diimplementasikan di Rust, pakai `arang_core::Result` / error type baru di crate extension (RULES: kontrak teknis minimal), bukan `panic!` atau string error mentah.
+Errors must name the offending field and the reason. If later implemented in Rust, use `arang_core::Result` / a new error type in the extension crate (RULES: minimal technical contract), not `panic!` or raw error strings.
 
-## 5. Lifecycle dan cleanup
+## 5. Lifecycle and cleanup
 
-Urutan: **load → activate → suspend → resume → unload**. `suspend`/`resume` boleh berulang; `unload` terminal (harus `load` ulang untuk aktif lagi).
+Order: **load → activate → suspend → resume → unload**. `suspend`/`resume` may repeat; `unload` is terminal (must `load` again to become active).
 
-| Fase | Host melakukan | Modul melakukan |
+| Phase | Host does | Module does |
 |---|---|---|
-| `load` | Baca + validasi manifest, resolusi dependensi, hitung grant capability. Belum jalankan kode modul. | — |
-| `activate` | `require(entry)`, panggil `lifecycle.on_activate`, daftarkan command/hook/overlay/keymap dengan **owner tag**. | Pasang hook, command, keymap; jangan menyentuh file di luar scope. |
-| `suspend` | Nonaktifkan hook/keymap/overlay milik owner, panggil `on_suspend`. Simpan state. | Hentikan kerja aktif, jangan buka file baru. |
-| `resume` | Aktifkan kembali, panggil `on_resume`. | Pulihkan state. |
-| `unload` | Panggil `on_unload`, lalu verifikasi registry owner kosong. | Cabut semua yang dipasang. |
+| `load` | Read + validate manifest, resolve dependencies, compute capability grants. Module code not yet run. | — |
+| `activate` | `require(entry)`, call `lifecycle.on_activate`, register commands/hooks/overlays/keymaps with **owner tags**. | Install hooks, commands, keymaps; do not touch files outside scope. |
+| `suspend` | Disable owner-owned hooks/keymaps/overlays, call `on_suspend`. Save state. | Stop active work, do not open new files. |
+| `resume` | Re-enable, call `on_resume`. | Restore state. |
+| `unload` | Call `on_unload`, then verify the owner registry is empty. | Remove everything installed. |
 
-Cleanup yang wajib dibuktikan (API hari ini ada di kolom kanan):
+Cleanup that must be proven (today's API is in the right column):
 
-| Yang dipasang | Cara cabut sekarang |
+| Installed | How to remove now |
 |---|---|
 | Command | `arang.cmd.remove` — `crates/arang-lua/src/api.rs:1012-1020` |
 | Hook/event | `arang.off(id)` — `crates/arang-lua/src/api.rs:35-42` |
 | Overlay | `arang.ui.remove_overlay(id)` — `docs/API.md:115` |
 | Keymap | `arang.key.unbind` / `arang.key.clear` — `docs/API.md:88-95` |
-| Prompt callback | batalkan prompt aktif — `docs/API.md:117-118` |
-| Timer/job | **belum ada API**; ini kontrak untuk A7, bukan klaim saat ini |
+| Prompt callback | cancel the active prompt — `docs/API.md:117-118` |
+| Timer/job | **no API yet**; this is a contract for A7, not a current claim |
 
-Risiko konkret: `__arang.commands`/`hooks`/`overlays` saat ini global dan ID-nya monoton tanpa owner (`crates/arang-lua/src/prelude.rs:6-19`, `:40-63`, `:85-95`). Tanpa owner tag, host tidak bisa membuktikan "registry owner kosong" setelah unload. Itu perubahan host yang diperlukan saat implementasi, **bukan** tanggung jawab penulis modul dan **bukan** bagian Phase 0.
+Concrete risk: `__arang.commands`/`hooks`/`overlays` are currently global with monotonically increasing IDs and no owner (`crates/arang-lua/src/prelude.rs:6-19`, `:40-63`, `:85-95`). Without owner tags, the host cannot prove "owner registry empty" after unload. That is a host change needed at implementation time, **not** the module author's responsibility and **not** part of Phase 0.
 
-Aturan kegagalan: kalau `on_activate` gagal, host harus melakukan rollback (hapus semua yang sudah didaftarkan owner itu) dan melaporkan satu error. Modul lain yang sudah aktif tidak boleh ikut mati. Error hook sudah di-throttle per nama di `crates/arang-lua/src/host.rs:431-447`; itu *error containment*, bukan jaminan isolasi (lihat A3).
+Failure rule: if `on_activate` fails, the host must roll back (remove everything already registered by that owner) and report a single error. Other modules that are already active must not die as well. Hook errors are already throttled per name in `crates/arang-lua/src/host.rs:431-447`; that is *error containment*, not an isolation guarantee (see A3).
 
-## 6. Migrasi dari plugin lama
+## 6. Migration from old plugins
 
-- Plugin `plugins/*.lua` tanpa manifest tetap dimuat lewat jalur lama (`crates/arang-lua/src/host.rs:161-177`) dan ditandai `unmanaged` di log.
-- Modul dengan manifest memakai jalur terkelola. Keduanya boleh berdampingan di v0.
-- `unmanaged` **tidak** diberi capability baru; ia memakai perilaku yang sudah ada hari ini. Ini keputusan kompatibilitas sengaja: tidak mengubah bind lama (RULES).
-- Saat capability enforcement aktif (setelah A3), jalur `unmanaged` bisa dikunci lewat flag host baru — tambahan, bukan penghapusan jalur lama.
+- Plugins `plugins/*.lua` without a manifest are still loaded via the old path (`crates/arang-lua/src/host.rs:161-177`) and marked `unmanaged` in logs.
+- Modules with a manifest use the managed path. Both may coexist in v0.
+- `unmanaged` is **not** granted new capabilities; it uses today's existing behavior. This is a deliberate compatibility decision: do not change old bindings (RULES).
+- When capability enforcement is active (after A3), the `unmanaged` path may be locked via a new host flag — an addition, not a removal of the old path.
 
-## 7. Non-goal dan batas klaim
+## 7. Non-goals and claim limits
 
-- Manifest **bukan** sandbox. `arang.fs` masih tanpa batas path (`crates/arang-lua/src/api.rs:701-855`) dan `:lua`/`:source` masih arbitrer (`runtime/arang/mode.lua:781-800`).
-- Manifest **bukan** bukti modul aman. Itu domain A3 + kebijakan host.
-- Tidak ada package manager resmi, tidak ada registry wajib, tidak ada format lockfile wajib. Spesifikasi ini cukup untuk implementasi alternatif membuat alatnya sendiri.
-- Belum ada parser TOML di dependency worktree; kalau implementasi nanti butuh, itu rekomendasi dependency terpisah dan **tidak dipasang** di Phase 0.
+- A manifest is **not** a sandbox. `arang.fs` still has no path limits (`crates/arang-lua/src/api.rs:701-855`) and `:lua`/`:source` are still arbitrary (`runtime/arang/mode.lua:781-800`).
+- A manifest is **not** proof that a module is safe. That is the domain of A3 + host policy.
+- There is no official package manager, no mandatory registry, no mandatory lockfile format. This specification is enough for alternative implementations to build their own tools.
+- There is no TOML parser among worktree dependencies; if a future implementation needs one, that is a separate dependency recommendation and **not installed** in Phase 0.
 
-## 8. Hubungan dengan dokumen lain
+## 8. Relationship to other documents
 
-- **A3** (`docs/architecture/security-extension-isolation.md`): pemilik taksonomi capability, default deny, dan boundary. Manifest hanya mendeklarasikan permintaan.
-- **A6** (`docs/architecture/event-command-contract.md`): pemilik descriptor command/event typed. `provides.commands` dan `provides.events` di sini adalah metadata yang dikonsumsi kontrak itu.
-- **`docs/specifications/compatibility-policy.md`**: aturan kapan host menerima atau menolak manifest ini, dan jalur migrasi saat kontrak berubah.
-- **PRD §8**: spesifikasi terbuka untuk implementasi alternatif; komponen resmi = referensi, bukan monopoli.
+- **A3** (`docs/architecture/security-extension-isolation.md`): owner of capability taxonomy, default deny, and boundaries. The manifest only declares requests.
+- **A6** (`docs/architecture/event-command-contract.md`): owner of typed command/event descriptors. `provides.commands` and `provides.events` here are metadata consumed by that contract.
+- **`docs/specifications/compatibility-policy.md`**: rules for when the host accepts or rejects this manifest, and the migration path when contracts change.
+- **PRD §8**: the specification is open to alternative implementations; official components = references, not a monopoly.

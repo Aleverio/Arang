@@ -1,6 +1,6 @@
-//! Benchmark harness untuk text engine Arang (std-only, tanpa criterion).
+//! Benchmark harness for the Arang text engine (std-only, no criterion).
 //!
-//! Jalankan:
+//! Run:
 //!   cargo run -p arang-core --example text_bench --release
 
 use std::fs;

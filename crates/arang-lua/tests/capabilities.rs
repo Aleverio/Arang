@@ -97,7 +97,7 @@ fn community_owner_with_grants_can_use_the_api() {
         "plugin.community",
         r#"
         arang.fs.write(target_path, "allowed")
-        arang.buffer.set_lines({"dari plugin"})
+        arang.buffer.set_lines({"from plugin"})
         arang.command.register("plugin.community.ping", function() called = true end, { title = "Ping" })
         assert(arang.cmd.exists("plugin.community.ping"))
         arang.cmd.run("plugin.community.ping")
