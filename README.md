@@ -124,7 +124,9 @@ The updater selects the asset matching the current platform/architecture (`x86_6
 - `runtime/`: default Lua behavior.
 
 Build and runtime profiles are documented in
-`docs/architecture/portability-and-profiles.md`.
+`docs/architecture/portability-and-profiles.md`. API tiers are defined in
+`docs/architecture/api-stability.md`; run `bash scripts/stability-check.sh` for
+the full release gate (formatting, tests, benchmark, whitespace).
 
 ## License
 

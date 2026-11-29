@@ -9,6 +9,13 @@ automatic release notes.
 Write descriptions in English. Use bullets that explain the impact on users
 rather than internal details only.
 
+## 0.1.21
+
+- Added an explicit API stability contract: `arang.api_version` is now backed by `arang_lua::api::API_VERSION`, with stable/provisional/internal tiers documented in `docs/architecture/api-stability.md`.
+- Added a Lua surface regression test that fails when any published root or namespace binding disappears or changes type.
+- Added `scripts/stability-check.sh` as the single reproducible release gate for formatting, the full test suite, the text benchmark, and whitespace checks.
+- Refreshed the testing strategy document to separate the historical Phase 0 baseline from current enforcement and remaining proposals.
+
 ## 0.1.20
 
 - Added runtime build profiles (`full`, `minimal`, `lightweight`, `embedded`, `development`) selectable with `--profile` or `ARANG_PROFILE`; the full editor remains the default.

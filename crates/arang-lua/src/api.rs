@@ -17,10 +17,15 @@ use crate::convert::{
 };
 use crate::shared::Shared;
 
+/// Version of the stable Lua API contract exposed as `arang.api_version`.
+/// Additive bindings do not change it; removing or changing an existing
+/// binding requires a new major value and a documented migration.
+pub const API_VERSION: i32 = 1;
+
 pub fn install(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
     let arang = lua.create_table()?;
     arang.set("version", env!("CARGO_PKG_VERSION"))?;
-    arang.set("api_version", 1)?;
+    arang.set("api_version", API_VERSION)?;
     arang.set("editor", editor_api(lua, shared)?)?;
     arang.set("buffer", buffer_api(lua, shared)?)?;
     arang.set("fs", fs_api(lua)?)?;

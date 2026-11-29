@@ -1,11 +1,30 @@
 # Arang Testing & Regression Strategy
 
-Version: 0.1 (phase 0 — audit, not yet implemented)
-Target: Parallel Rewrite per PRD v0.2, Phase 0.
+Version: living document (Phase 6 stabilization update). The Phase 0 audit
+below is kept as the historical baseline; counts and paths in sections 2–7 are
+not the current inventory.
 
-This document is a strategy, not an implementation. All paths refer to the `wt/a10` worktree.
+This document describes strategy. Current enforcement lives in
+`bash scripts/stability-check.sh` (formatting, tests, benchmark, whitespace) and
+`crates/arang-lua/tests/api_surface.rs` (published Lua surface). API tiers are
+defined in `docs/architecture/api-stability.md`.
 
 ---
+
+## 0. Current state (Phase 6)
+
+- The workspace test suite is the source of truth for the current test count;
+  run `bash scripts/stability-check.sh` to get a concise pass/fail summary.
+- Implemented: deterministic core text/history tests, recorded runtime Lua
+  scenarios, file-workflow smoke tests through the `ar` binary, capability and
+  owner isolation tests, typed event/command contract tests, module lifecycle
+  tests, resource-profile tests, and the published Lua surface regression.
+- Implemented: the reproducible text benchmark (`text_bench` example) with p50,
+  p95, throughput, and peak RSS output. No criterion/fuzz dependency was added.
+- Still open: golden render snapshots, fuzz/property generators beyond the
+  existing deterministic history regression, on-hardware Raspberry Pi smoke
+  runs, and non-Linux runtime tests in CI. These remain proposals, not gate
+  requirements.
 
 ## 1. Summary
 

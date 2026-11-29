@@ -9,6 +9,13 @@ This document describes the Lua API exposed by `arang-lua`. The API is intention
 - UI hooks are called during rendering; avoid heavy work inside them.
 - Lua errors are reported to log/message; UI hook errors are throttled to avoid spam.
 
+## Stability
+
+`arang.api_version` is currently `1`. Published bindings listed here are
+checked by `crates/arang-lua/tests/api_surface.rs`; tiers and the deprecation
+policy are in `docs/architecture/api-stability.md`. The `arang.module` and
+profile APIs are provisional and may change with a migration note.
+
 ## Namespaces
 
 ### `arang`
