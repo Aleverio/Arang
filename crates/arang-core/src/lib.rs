@@ -12,6 +12,7 @@ pub mod keymap;
 pub mod style;
 pub mod util;
 pub mod value;
+pub mod view;
 
 pub use buffer::{Buffer, Cursor, Scroll};
 pub use editor::{Editor, Message, MessageLevel, Prompt, PromptEvent};
@@ -19,3 +20,4 @@ pub use error::{Error, Result};
 pub use keymap::{Action, Keymaps, Outcome};
 pub use style::{ColorSpec, StyleSpec};
 pub use value::Value;
+pub use view::*;
