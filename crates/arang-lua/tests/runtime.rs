@@ -206,3 +206,40 @@ fn buffer_transaction_error_rolls_back() {
     assert!(err.is_err());
     assert_eq!(lines(&host), vec!["abc".to_string()]);
 }
+
+#[test]
+fn recorded_key_sequence_edit_undo_redo() {
+    let mut host = host();
+    set_lines(&mut host, &["alpha beta", "gamma", "delta"]);
+    keys(&mut host, &["d", "d"]);
+    assert_eq!(lines(&host), vec!["gamma".to_string(), "delta".to_string()]);
+    keys(&mut host, &["u"]);
+    assert_eq!(
+        lines(&host),
+        vec![
+            "alpha beta".to_string(),
+            "gamma".to_string(),
+            "delta".to_string(),
+        ]
+    );
+    keys(&mut host, &["C-r"]);
+    assert_eq!(lines(&host), vec!["gamma".to_string(), "delta".to_string()]);
+    keys(&mut host, &["u", "i", "!", "Esc"]);
+    assert_eq!(
+        lines(&host),
+        vec![
+            "!alpha beta".to_string(),
+            "gamma".to_string(),
+            "delta".to_string(),
+        ]
+    );
+    keys(&mut host, &["u"]);
+    assert_eq!(
+        lines(&host),
+        vec![
+            "alpha beta".to_string(),
+            "gamma".to_string(),
+            "delta".to_string(),
+        ]
+    );
+}
