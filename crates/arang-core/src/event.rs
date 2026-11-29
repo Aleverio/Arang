@@ -10,6 +10,8 @@
 //! (see [`Event::custom`]); custom names can never collide with core names
 //! or the reserved `arang` namespace.
 
+use std::cell::Cell;
+
 use crate::command::CommandId;
 use crate::{Error, Result, Value};
 
@@ -237,6 +239,180 @@ pub struct Subscription {
     pub filter: EventFilter,
     pub owner: EventOwner,
     pub state: SubscriptionState,
+}
+
+// Dispatch recursion depth is tracked per thread, matching the process-wide
+// `emit_depth` guard of the Lua runtime (`arang-lua/src/prelude.rs`). A guard
+// object decrements it on every exit path, including a panicking `deliver`.
+thread_local! {
+    static DISPATCH_DEPTH: Cell<u32> = Cell::new(0);
+}
+
+struct DispatchGuard;
+
+impl DispatchGuard {
+    /// Enter one dispatch level, or `None` when the limit is already reached.
+    fn enter() -> Option<Self> {
+        DISPATCH_DEPTH.with(|depth| {
+            if depth.get() >= EVENT_RECURSION_LIMIT {
+                None
+            } else {
+                depth.set(depth.get() + 1);
+                Some(DispatchGuard)
+            }
+        })
+    }
+}
+
+impl Drop for DispatchGuard {
+    fn drop(&mut self) {
+        DISPATCH_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// Registry of subscription metadata (handlers live on the host side).
+///
+/// The bus stores no closures, so it stays free of `mlua`; a host maps
+/// [`SubscriptionId`] back to its own handler table. Subscriptions are kept
+/// sorted by id, which makes [`EventBus::list`] and [`EventBus::matching`]
+/// deterministic (registration order).
+#[derive(Default)]
+pub struct EventBus {
+    subscriptions: Vec<Subscription>,
+    next_id: u64,
+}
+
+impl EventBus {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a subscription in the given lifecycle state and return its id.
+    pub fn subscribe(
+        &mut self,
+        filter: EventFilter,
+        owner: EventOwner,
+        state: SubscriptionState,
+    ) -> SubscriptionId {
+        self.next_id += 1;
+        let id = SubscriptionId(self.next_id);
+        self.subscriptions.push(Subscription {
+            id,
+            filter,
+            owner,
+            state,
+        });
+        id
+    }
+
+    /// Remove a subscription. Unknown ids return `false` (never panic).
+    pub fn unsubscribe(&mut self, id: SubscriptionId) -> bool {
+        match self.position(id) {
+            Some(index) => {
+                self.subscriptions.remove(index);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Replace a subscription's lifecycle state.
+    pub fn set_state(&mut self, id: SubscriptionId, state: SubscriptionState) -> bool {
+        match self.get_mut(id) {
+            Some(subscription) => {
+                subscription.state = state;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Keep the subscription but stop delivery (`Suspended`).
+    pub fn suspend(&mut self, id: SubscriptionId) -> bool {
+        self.set_state(id, SubscriptionState::Suspended)
+    }
+
+    /// Re-activate a suspended subscription (`Active`).
+    pub fn resume(&mut self, id: SubscriptionId) -> bool {
+        self.set_state(id, SubscriptionState::Active)
+    }
+
+    /// Replace a subscription's filter.
+    pub fn set_filter(&mut self, id: SubscriptionId, filter: EventFilter) -> bool {
+        match self.get_mut(id) {
+            Some(subscription) => {
+                subscription.filter = filter;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Remove every subscription owned by `owner`; returns how many were dropped.
+    pub fn clear_owner(&mut self, owner: &EventOwner) -> usize {
+        let before = self.subscriptions.len();
+        self.subscriptions
+            .retain(|subscription| &subscription.owner != owner);
+        before - self.subscriptions.len()
+    }
+
+    pub fn get(&self, id: SubscriptionId) -> Option<&Subscription> {
+        self.position(id).map(|index| &self.subscriptions[index])
+    }
+
+    /// Snapshot of every stored subscription, ordered by id.
+    pub fn list(&self) -> Vec<Subscription> {
+        self.subscriptions.clone()
+    }
+
+    /// Ids of `Active` subscriptions whose filter matches `event`, ordered by id.
+    pub fn matching(&self, event: &Event) -> Vec<SubscriptionId> {
+        self.matching_subscriptions(event)
+            .iter()
+            .map(|subscription| subscription.id)
+            .collect()
+    }
+
+    /// Deliver `event` to every matching subscription.
+    ///
+    /// A nested `dispatch` (an event handler emitting while another delivery is
+    /// running) is rejected with [`Error::msg`] once [`EVENT_RECURSION_LIMIT`]
+    /// levels are active. The depth counter is restored on every exit path.
+    pub fn dispatch(
+        &mut self,
+        event: &Event,
+        mut deliver: impl FnMut(&Subscription),
+    ) -> Result<()> {
+        let _guard = DispatchGuard::enter().ok_or_else(|| Error::msg("event recursion limit"))?;
+        let targets = self.matching_subscriptions(event);
+        for subscription in &targets {
+            deliver(subscription);
+        }
+        Ok(())
+    }
+
+    fn matching_subscriptions(&self, event: &Event) -> Vec<Subscription> {
+        self.subscriptions
+            .iter()
+            .filter(|subscription| {
+                subscription.state == SubscriptionState::Active
+                    && subscription.filter.matches(event)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Index of `id`; the vector stays sorted by id, so this is a binary search.
+    fn position(&self, id: SubscriptionId) -> Option<usize> {
+        self.subscriptions
+            .binary_search_by_key(&id.0, |subscription| subscription.id.0)
+            .ok()
+    }
+
+    fn get_mut(&mut self, id: SubscriptionId) -> Option<&mut Subscription> {
+        let index = self.position(id)?;
+        self.subscriptions.get_mut(index)
+    }
 }
 
 #[cfg(test)]

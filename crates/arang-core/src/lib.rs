@@ -27,10 +27,10 @@ pub use command::{
 pub use editor::{Editor, Message, MessageLevel, Prompt, PromptEvent};
 pub use error::{Error, Result};
 pub use event::{
-    BufferId, Event, EventFilter, EventOwner, Subscription, SubscriptionId, SubscriptionState,
-    CORE_EVENT_NAMES, CUSTOM_EVENT_PLUGIN_PREFIX, EVENT_BUFFER_CHANGED, EVENT_BUFFER_CLOSED,
-    EVENT_BUFFER_OPENED, EVENT_COMMAND_EXECUTED, EVENT_CURSOR_MOVED, EVENT_MODE_CHANGED,
-    EVENT_RECURSION_LIMIT,
+    BufferId, Event, EventBus, EventFilter, EventOwner, Subscription, SubscriptionId,
+    SubscriptionState, CORE_EVENT_NAMES, CUSTOM_EVENT_PLUGIN_PREFIX, EVENT_BUFFER_CHANGED,
+    EVENT_BUFFER_CLOSED, EVENT_BUFFER_OPENED, EVENT_COMMAND_EXECUTED, EVENT_CURSOR_MOVED,
+    EVENT_MODE_CHANGED, EVENT_RECURSION_LIMIT,
 };
 pub use keymap::{Action, Keymaps, Outcome};
 pub use pal::{
