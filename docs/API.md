@@ -16,6 +16,21 @@ checked by `crates/arang-lua/tests/api_surface.rs`; tiers and the deprecation
 policy are in `docs/architecture/api-stability.md`. The `arang.module` and
 profile APIs are provisional and may change with a migration note.
 
+## Default runtime shell
+
+The bundled runtime composes its UI entirely from Lua hooks and overlays. The
+shell modules are replaceable runtime code, not new API bindings:
+
+- `arang.theme` holds the shared dark palette and style presets.
+- `arang.ui` installs the statusline/cmdline hooks.
+- `arang.explorer` draws the file tree and owns the `explorer` keymap.
+- `arang.shortcuts` draws the key menu and owns the `shortcuts` keymap.
+- `arang.welcome` draws the startup dashboard and owns the `dashboard` keymap.
+
+Shell overlays use their own keymaps and do not change the editor mode. User
+configs can unbind any of the Ctrl-style defaults or replace the hooks with
+their own. See `README.md` for the default key table.
+
 ## Namespaces
 
 ### `arang`

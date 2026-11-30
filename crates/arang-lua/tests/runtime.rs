@@ -15,7 +15,9 @@ fn host() -> Host {
     options.load_user_config = false;
     options.plugin_dir = None;
     options.log_path = None;
-    Host::new(options).expect("runtime loads")
+    let mut host = Host::new(options).expect("runtime loads");
+    host.handle_key("Esc").expect("dismiss startup dashboard");
+    host
 }
 
 fn keys(host: &mut Host, sequence: &[&str]) {

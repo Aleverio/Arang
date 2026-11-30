@@ -851,7 +851,8 @@ function M.run_command(input)
   elseif command == "help" then
     ed.message(
       "Arang " .. arang.version .. " · API docs: docs/API.md · runtime: " .. arang.config.runtime
-        .. "\nkeys: i insert · v/V visual · / search · C-p files · C-s save"
+        .. "\nkeys: C-o/C-p files · C-f find · C-g line · C-b explorer · C-k shortcuts"
+        .. "\nedit: i insert · v/V visual · C-z undo · C-y redo · C-s save · C-q quit"
         .. "\nfiles: :e <path> · :w [path] · :saveas · :reload · :ls · :wa"
         .. "\nbuffers: :bn · :bp · :bd[!] · :q[!] · :qa[!]",
       "info"

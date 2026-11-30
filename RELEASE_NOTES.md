@@ -9,6 +9,13 @@ automatic release notes.
 Write descriptions in English. Use bullets that explain the impact on users
 rather than internal details only.
 
+## 0.1.22
+
+- Added a Lua-only editor shell with a startup dashboard, file tree sidebar, shortcut menu, and a more informative status line.
+- Added compact Ctrl-style defaults for save, open, find, goto line, buffers, undo/redo, explorer, shortcuts, and quit while keeping the Vim-style bindings.
+- Unified the default runtime palette into a dark, cool monochrome theme shared by the status line, overlays, and syntax highlighting.
+- Added render and keymap regression tests for the dashboard, explorer, shortcut menu, and status line modes.
+
 ## 0.1.21
 
 - Added an explicit API stability contract: `arang.api_version` is now backed by `arang_lua::api::API_VERSION`, with stable/provisional/internal tiers documented in `docs/architecture/api-stability.md`.

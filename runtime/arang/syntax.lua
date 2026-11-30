@@ -6,20 +6,23 @@
 --   require("arang.syntax").add_rule("lua", "%f[%a]mykw%f[%A]", { fg = "#ff0000" })
 
 local util = require("arang.util")
+local theme = require("arang.theme")
 
 local M = {}
 
+local p = theme.palette
+
 M.palette = {
-  comment = { fg = "#6a737d", italic = true },
-  string = { fg = "#b8bb26" },
-  number = { fg = "#d3869b" },
-  keyword = { fg = "#ff7b72" },
-  type = { fg = "#ffa657" },
-  constant = { fg = "#79c0ff" },
-  function_name = { fg = "#d2a8ff" },
-  heading = { fg = "#fabd2f", bold = true },
-  link = { fg = "#83a598", underline = true },
-  quote = { fg = "#928374", italic = true },
+  comment = { fg = p.faint, italic = true },
+  string = { fg = p.accent_dim },
+  number = { fg = p.bright },
+  keyword = { fg = p.accent, bold = true },
+  type = { fg = p.text },
+  constant = { fg = p.bright, bold = true },
+  function_name = { fg = p.bright, bold = true },
+  heading = { fg = p.accent, bold = true },
+  link = { fg = p.accent, underline = true },
+  quote = { fg = p.muted, italic = true },
 }
 
 local extras = {}

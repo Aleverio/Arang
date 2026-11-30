@@ -23,7 +23,7 @@ Arang is a modular code editor. The kernel is Rust, the runtime is Lua, and the 
 
 ## Current status
 
-Roadmap phases 0–6 are implemented in this repository: architecture audit, kernel foundation, runtime integration, usable editor, developer ecosystem, portability, and stabilization. The latest release is `v0.1.21`. Run `bash scripts/stability-check.sh` for the full gate: formatting, workspace tests, benchmark, and whitespace.
+Roadmap phases 0–6 are implemented in this repository: architecture audit, kernel foundation, runtime integration, usable editor, developer ecosystem, portability, and stabilization. The latest release is `v0.1.22`. Run `bash scripts/stability-check.sh` for the full gate: formatting, workspace tests, benchmark, and whitespace.
 
 ## Build and run
 
@@ -60,10 +60,14 @@ The default runtime is embedded into the binary and extracted to `$XDG_CACHE_HOM
 
 - `runtime/init.lua` — entry point.
 - `runtime/arang/mode.lua` — modal editing, operators, visual mode, commands.
-- `runtime/arang/ui.lua` — statusline and cmdline.
+- `runtime/arang/ui.lua` — informative statusline and cmdline.
+- `runtime/arang/theme.lua` — shared dark, cool monochrome palette.
 - `runtime/arang/syntax.lua` — per-line tokenizer and rule API.
 - `runtime/arang/picker.lua` — file picker overlay.
-- `runtime/arang/welcome.lua`, `runtime/arang/util.lua` — welcome screen and helpers.
+- `runtime/arang/explorer.lua` — file tree sidebar overlay.
+- `runtime/arang/shortcuts.lua` — discoverable shortcut menu.
+- `runtime/arang/welcome.lua` — startup dashboard.
+- `runtime/arang/util.lua` — UTF-8-safe string helpers.
 
 User config: `$XDG_CONFIG_HOME/arang/init.lua` (or `~/.config/arang/init.lua`).
 
@@ -78,6 +82,31 @@ arang.key.bind("normal", "Space h", "hello")
 ```
 
 Plugins auto-load from `$XDG_CONFIG_HOME/arang/plugins/*.lua`.
+
+## Default UI
+
+The default runtime ships a compact Lua shell. All of it is replaceable from user config.
+
+- **Dashboard** — shown for an empty scratch buffer; number keys or `Enter` pick an action, `Esc` dismisses it.
+- **File explorer** — `C-b` toggles the tree sidebar; `Up`/`Down` move, `Enter` expands a directory or opens a file, `Left` goes to the parent, `.` toggles dotfiles, `r` reloads.
+- **Shortcut menu** — `C-k` or `F1` opens a scrollable list of the main bindings; `Up`/`Down` move and `Enter` runs the selected command.
+- **Status line** — shows the active shell mode, buffer name, dirty flag, pending operator, buffer index, position, filetype, and a shortcut hint.
+
+Common Ctrl-style bindings:
+
+| Key | Action |
+| --- | --- |
+| `C-s` | Save the active buffer |
+| `C-o` / `C-p` | Open the file picker |
+| `C-f` | Find text |
+| `C-g` | Go to a line |
+| `C-n` / `C-w` | New / close buffer |
+| `C-z` / `C-y` | Undo / redo |
+| `C-b` | Toggle the file explorer |
+| `C-k` / `F1` | Open the shortcut menu |
+| `C-q` | Quit |
+
+Vim-style bindings remain available. Run `:help` for the full summary.
 
 ## File workflow
 
